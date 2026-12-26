@@ -156,11 +156,11 @@ Built and tested offline; not yet tried on an MPC.
     own wavetable), 9 of the MPE patches among them, and it made a project store each patch whole instead of by its
     name. The plugin now ignores what is only its own report coming back. The earlier versions worked the same way, so
     they most likely had this fault on an MPC too.
-11. **Mended on the way:** after a note from a pad, everything a LinnStrument played was pressed harder than it
-    should be, until the next pad (the pad's velocity stayed on as pressure for all notes; since 0.3.6); the picture of
-    the large Pitch knob slid out of its place as it turned; "Bowed String", one of the LinnStrument patches, plays with
-    its own sample tables (Surge 1.4.1 itself refuses them); the browser and list controls that Akai's simulator used to
-    flag now read back and save as they should.
+11. **Mended on the way:** after a note from a pad, everything a LinnStrument played on that track was pressed harder than
+    it should be (the pad's velocity stayed on as pressure under every note; since 0.3.6); the picture of the large Pitch
+    knob slid out of its place as it turned; "Bowed String", one of the LinnStrument patches, plays with its own sample
+    tables (Surge 1.4.1 itself refuses them); the browser and list controls that Akai's simulator used to flag now read
+    back and save as they should.
 12. **Left out: Surge's new Convolution effect.** Measured, it does its work in bursts: an estimated 8 to 10 ms on an MPC,
     where a block of audio has 2.9 ms, which would be heard as dropouts. Three patches use it, none of them an MPE patch.
     Spring Reverb stays out as before: 31 patches use it, 6 of them for the Exquis. Those patches load with that one

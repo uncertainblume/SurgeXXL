@@ -21,6 +21,8 @@ problems and Disclaimer.
 8. **A patch stays as Surge made it.** An MPC sends every value a plugin reports straight back to it, and some did not survive
    that: imitated offline, 412 patches lost their own wavetable or had other settings changed. The earlier versions most likely
    had this fault on an MPC too.
+9. **Pads and a controller on one track:** in 0.3.6 a pad's velocity stayed on afterwards as extra pressure under every note of
+   the controller. It no longer does.
 
 ## Good to know
 

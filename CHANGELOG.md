@@ -34,9 +34,9 @@ Surge XT 1.4.1 and the MPC plugin SDK 1.2. Built and tested offline; not yet tri
   wavetable, 300 had other values changed), and no project kept a patch by its file name. The wrapper (`tools/wrap_chunk.py`)
   now drops the echo of its own report, sets only values the plugin does not have already, and takes the same position of a
   long list sent twice as one. 0.3.6 has the same path; not confirmed on a device.
-- **Pads and a controller on the same track:** a pad's note on channel 1 brings no pressure, so (since 0.3.6) its velocity stands in,
-  as channel 1's pressure. That is MPE's global pressure, added to every note, and it stayed on after the pad, through patch
-  loads and PANIC. It now goes when the pad is let go and another channel plays, and with every "all notes off".
+- **Pads and a controller on the same track:** a pad's note on channel 1 brings no pressure, so (since 0.3.6) its velocity
+  stands in, as channel 1's pressure. That is MPE's global pressure, added to every note, and it stayed on after the pad,
+  through patch loads and PANIC. It now goes once the pad is let go and another channel plays, and with every "all notes off".
 - **Skin:** a tile and a Track Edit icon (`tools/browser_art.py`), text and touch sizes by the SDK's guide, the names of a
   control's choices for the Q-Links and the data wheel (`replacementStrings`), two pages behind buttons (26 Q-Link tabs of
   the 32 the MPC takes). The knob film strips declared one frame less than they hold, so the MPC (as Akai documents
@@ -53,7 +53,7 @@ Surge XT 1.4.1 and the MPC plugin SDK 1.2. Built and tested offline; not yet tri
   ships new versions of 42 of the 63 LinnStrument patches and of 8 factory patches. An untouched library patch in a
   project opens in its new version; an edited one is stored whole.
 - **Cost:** the same patches take 3 % more processor time than in 1.3.4 (671 patches, an 8-note chord, x86). The Exquis patches
-  take about twice as much as the LinnStrument ones. Scaled by 6 (seven patches a Live III has measured: 4.1 to 8.7), an 8-note
+  take about twice as much as the LinnStrument ones. Scaled by 6 (seven patches a Live III has measured: 3.7 to 8.7), an 8-note
   chord is over a block's time on 17 of the 135 Exquis patches and on 1 of the 63 LinnStrument ones; 4 notes on 2.
 - `engine_test`: the MPE settings, all 217 MPE patches played as a controller and as a pad plays them, the options of every
   control, every FX and LFO preset, scripted wavetables, held notes across a load, the folder order, and a project saved by
