@@ -13,11 +13,16 @@ For every page of tools/panel.py:
       option buttons and trigger buttons with their lettering, live text (readouts, values) in place;
   - per-option pictures (MPC's IndexedEnabling, as BAZZLINE's display): the names of the selected oscillator type's
     seven parameters under its sliders, the selected FX type's parameter names under its twelve knobs, and the picture
-    of the selected oscillator's wavetable (tools/wt_art.py).
+    of the selected oscillator's wavetable (tools/wt_art.py);
+  - option lists as named steps (replacementStrings), so that the MPC's knobs and data wheel step through them, and a
+    cover that dims the MPE settings while MPE is off (panel.COVERS);
+  - pages that share a function key (panel.SUB_OF: MPE with PATCH, OPTIONS with MOD) become further sub-pages of it, and
+    the page buttons (panel.goto) switch between them, through the MPC's CurrentSubTab as in Akai's own MPE pages.
 Images nothing uses any more are deleted. Needs Pillow and cairosvg.
 
-Filmstrips follow mpc-vst-plugins' device-checked layouts (docs/NOTES.md), as InterzoneXXL: a knob is square frames
-with numFrames = frames - 1; a slider is frames of its own w x h, numFrames = their count, at most 12288 px tall.
+Filmstrips: a knob is square frames, a slider frames of its own w x h, at most 12288 px tall. numFrames is always their
+exact count: the MPC takes the picture's height divided by it as one frame's height (MPC plugin SDK, docs/ui-reference.md
+1.6), so one frame fewer, as in the framework's knobs, shifts every frame of a knob of 127 px and more by a pixel a step.
 """
 import copy
 import io
@@ -42,6 +47,11 @@ SEG_OFF = (0x1c, 0x1c, 0x1c)
 INK = (255, 255, 255)
 INK_DIM = (0xcf, 0xcf, 0xcf)
 VALUE_COLOUR = "ffcfcfcf"
+# Live text is drawn by the MPC, whose text heights are line heights: 22, the least the MPC plugin SDK's design rules
+# allow (docs/ui-design.md), looks as large as this script's own lettering at 14.5.
+VALUE_SIZE = 22
+ALIGN = {"left": "left verticallyCentred", "center": "horizontallyCentred verticallyCentred",
+         "right": "right verticallyCentred"}      # the flags the MPC knows (docs/ui-reference.md)
 LCD_FILL = (0x12, 0x12, 0x12)
 ROGAN_SWEEP = 0.83 * math.pi
 WT_PICTURES = os.environ.get("SXXL_WT_PICTURES", "1") != "0"
@@ -296,7 +306,7 @@ def osc_labels():
 
 
 def fx_labels():
-    """per fx_type option (Surge type, SurgeXXL's order), the names of its twelve parameters"""
+    """per fx_model option (Surge type, SurgeXXL's order), the names of its twelve parameters"""
     by_type = {t["type"]: t for t in panel.FACTS["fx_types"]}
     import gen_params
     out = []
@@ -353,7 +363,7 @@ def sub_bounds(comp, x, y, w, h):
     comp["bounds"]["bounds"] = bstr(x, y, w, h)
 
 
-def label_comp(name, x, y, w, h, colour, size, just="horizontallyCentred verticallyCentred"):
+def label_comp(name, x, y, w, h, colour, size, just=ALIGN["center"]):
     return {"version": 2, "componentData": {"version": 1, "name": name, "type": "Label", "data": {
         "version": 1, "textStyle": {"version": 1, "font": {"version": 1, "name": "Titillium Web", "style": "SemiBold",
                                                           "height": float(size)},
@@ -371,6 +381,29 @@ def image_comp(img, x, y, w, h, handles=None):
         "bounds": {"version": 2, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Show", "whenVisible": "Always",
                    "boundsType": "Absolute", "bounds": bstr(x, y, w, h),
                    "additionalInvalidatingHandles": handles or []}}
+
+
+def page_button(on, off, page, x, y, w, h):
+    """opens a page of the same function key: a radio button on CurrentSubTab, one option per sub-page"""
+    _, sub, count = panel.key_place(page)
+    return {"version": 2, "componentData": {"version": 1, "name": "Page " + panel.TABS[page], "type": "Button", "data": {
+        "version": 2, "onImage": on, "offImage": off, "buttonId": sub, "numButtonsInGroup": count,
+        "handleName": "Data", "gestureBehaviour": "Instant"}},
+        "handle remapping": {"version": 1, "map": [{"key": "Data", "value": "CurrentSubTab"}]},
+        "bounds": {"version": 2, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Show", "whenVisible": "Always",
+                   "boundsType": "Absolute", "bounds": bstr(x, y, w, h), "additionalInvalidatingHandles": []}}
+
+
+def cover(img, param, x, y, w, h):
+    """a translucent picture over a section while its switch is off, and a tap on it turns the switch on (the MPC's own
+    MPE pages have the same)"""
+    return {"version": 2, "componentData": {"version": 1, "name": "Cover", "type": "Button", "data": {
+        "version": 2, "onImage": img, "offImage": img, "buttonId": 1, "numButtonsInGroup": 1, "handleName": "Data",
+        "gestureBehaviour": "Instant"}},
+        "handle remapping": {"version": 1, "map": [{"key": "Data", "value": "Parameter %d" % param}]},
+        "bounds": {"version": 2, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Show", "whenVisible": "Always",
+                   "boundsType": "Absolute", "bounds": bstr(x, y, w, h),
+                   "additionalInvalidatingHandles": ["IndexedEnabling/0/2/Parameter %d" % param]}}
 
 
 class Skin:
@@ -469,15 +502,18 @@ def build_page(sk, t):
         """where the value text goes (page px), or None"""
         if not c.get("value", True):
             return None
+        if c.get("value_at"):
+            return c["value_at"]
         x, y, w, h = box
+        vh = c.get("value_size", VALUE_SIZE) + 4
         if c["kind"] == "slider":
             vw = min(c.get("vw", w + 50), room(c))
             ly = y + h + (6 + c["fs"] + 4 if c.get("label") or c.get("labels_by") else 6)
-            return (x + w / 2 - vw / 2, ly + c.get("value_dy", 0), vw, 22)
+            return (x + w / 2 - vw / 2, ly - 2 + c.get("value_dy", 0), vw, vh)
         if c["kind"] == "knob":
             vw = min(c.get("vw", w + 30), room(c))
             ly = y + h + (4 + c["fs"] + 4 if c.get("label") or c.get("labels_by") else 2)
-            return (x + w / 2 - vw / 2, ly + c.get("value_dy", 0), vw, 22)
+            return (x + w / 2 - vw / 2, ly - 2 + c.get("value_dy", 0), vw, vh)
         return None
 
     def place_film(c, box, frames, numframes, value):
@@ -503,7 +539,8 @@ def build_page(sk, t):
         comps.append(film)
         if vr:
             colour = c.get("value_colour", VALUE_COLOUR)
-            comps.append(label_comp("Value", vr[0] - ox0, vr[1] - oy0, vr[2], vr[3], colour, c.get("value_size", 17)))
+            comps.append(label_comp("Value", vr[0] - ox0, vr[1] - oy0, vr[2], vr[3], colour,
+                                    c.get("value_size", VALUE_SIZE), ALIGN[c.get("value_align", "center")]))
         key = "sx_%d_%s" % (t, c["key"])
         sk.add_def(key, comps, tmpl)
         placed[c["key"]] = (key, (ox0, oy0, ox1 - ox0, oy1 - oy0))
@@ -538,13 +575,13 @@ def build_page(sk, t):
             place_film(c, box, frames, len(frames), value_rect(c, box))
         elif k == "knob":
             box, frames = knob_frames(page, c, nopts)
-            place_film(c, box, frames, len(frames) - 1 if not c.get("detents") else len(frames), value_rect(c, box))
+            place_film(c, box, frames, len(frames), value_rect(c, box))
         elif k == "fader":
             box, frames = fader_frames(page, c)
             vr = None
             if c.get("lcd"):
                 vr = c["lcd"]
-                c["value_colour"], c["value_size"] = "fffb9013", 19
+                c["value_colour"] = "fffb9013"
             place_film(c, box, frames, len(frames), vr)
         elif k in ("ckss", "lit"):
             box, (off, on) = ckss_images(page, c) if k == "ckss" else lit_images(page, c)
@@ -576,7 +613,7 @@ def build_page(sk, t):
                     pics.append((name, c["x"], c["y"], c["w"], c["h"],
                                  ["IndexedEnabling/%d/%d/Parameter %d" % (i, n, sk.index[c["key"]])]))
     # per-type name strips
-    for by, labels, groups in (("osc_type", osc_labels, None), ("fx_type", fx_labels, None)):
+    for by, labels, groups in (("osc_type", osc_labels, None), ("fx_model", fx_labels, None)):
         group = [c for c in cs if c.get("labels_by") == by]
         if not group:
             continue
@@ -600,6 +637,14 @@ def build_page(sk, t):
                 name = sk.save(img, "sx_%d_%s_lbl_%d_%d.png" % (t, by, o, int(ly)))
                 pics.append((name, rect[0], rect[1], rect[2], rect[3],
                              ["IndexedEnabling/%d/%d/Parameter %d" % (o, n, pidx)]))
+    gotos = []
+    for g in panel.GOTO:
+        if g["tab"] == t:
+            fill, ink, fill_on, ink_on = STYLES[g["style"]]
+            names = [sk.save(button_image(g["w"], g["h"], g["text"], g["fs"], f_, i_),
+                             "sx_%d_goto_%d_%s.png" % (t, g["page"], state))
+                     for f_, i_, state in ((fill_on, ink_on, "on"), (fill, ink, "off"))]
+            gotos.append(page_button(names[0], names[1], g["page"], g["x"], g["y"], g["w"], g["h"]))
     bg_name = sk.save(down(page, panel.W, panel.H), "sx_bg_%d.png" % t)
     # rewrite every sub-page of this page
     for tab_def in sk.tabs_of(t):
@@ -652,8 +697,7 @@ def build_page(sk, t):
                 ts = lab["componentData"]["data"]["textStyle"]
                 ts["font"]["height"] = float(c["size"])
                 ts["colour"] = "ff" + c["colour"]
-                ts["justification"] = {"left": "centredLeft", "center": "horizontallyCentred verticallyCentred",
-                                       "right": "centredRight"}[c["align"]]
+                ts["justification"] = ALIGN[c["align"]]
                 sub_bounds(lab, 0, 0, c["w"], c["h"])
                 if rdef["key"] not in sk.defs:
                     sk.new_defs.append(rdef)
@@ -671,9 +715,14 @@ def build_page(sk, t):
                 child["componentData"]["type"] = dk
                 child["bounds"]["bounds"] = bstr(*rect)
                 out.append(child)
-        # the per-option pictures go right after the background, under the controls
-        pic_comps = [image_comp(*p) for p in pics]
-        tab_def["value"]["componentsData"] = out[:1] + pic_comps + out[1:]
+        # the per-option pictures and the page buttons go right after the background, under the controls and the popups
+        under = [image_comp(*p) for p in pics] + copy.deepcopy(gotos)
+        over = []
+        for page_, key, x, y, w, h in panel.COVERS:
+            if page_ == t:
+                name = sk.save(Image.new("RGBA", (w, h), BG + (0xa8,)), "sx_%d_cover_%s.png" % (t, key))
+                over.append(cover(name, sk.index[key], x, y, w, h))
+        tab_def["value"]["componentsData"] = out[:1] + under + out[1:] + over
     return len(cs)
 
 
@@ -707,8 +756,52 @@ def restyle_popups(sk):
             lab = find_sub(d, "Label")
             if lab:
                 ts = lab["componentData"]["data"]["textStyle"]
-                ts["colour"], ts["font"]["height"] = "fffb9013", 22.0
+                ts["colour"], ts["font"]["height"] = "fffb9013", 26.0
     return n
+
+
+def share_keys(sk):
+    """The framework gives every page a function key of its own; pages of panel.SUB_OF become further sub-pages of the key
+    they share, in TUI.json and in both Q-Link maps (which number keys and sub-pages from 1), in the order of the keys."""
+    place = {}
+    for t, name in enumerate(panel.TABS):
+        key, first, _ = panel.key_place(t)
+        for i in range(len(panel.qlink_pages(t))):
+            place[(t, i)] = (key, first + i)
+    tabs = sk.tui["pageData"]["tabs"]
+    for tab in tabs:
+        tab["fnKeyIndex"], tab["fnKeySubIndex"] = place[(tab["fnKeyIndex"], tab["fnKeySubIndex"])]
+    tabs.sort(key=lambda tab: (tab["fnKeyIndex"], tab["fnKeySubIndex"]))
+    for name in ("Q-Links.json", "Q-Links - 8by1.json"):
+        path = os.path.join(sk.skin, name)
+        q = json.load(open(path))
+        qmap = q["Screen Mode Q-Links"]["map"]
+        for m in qmap:
+            key, sub = place[(m["Tab"] - 1, m["SubTab"] - 1)]
+            m["Tab"], m["SubTab"] = key + 1, sub + 1
+        qmap.sort(key=lambda m: (m["Tab"], m["SubTab"]))
+        json.dump(q, open(path, "w"), indent=4)
+
+
+def named_steps(sk):
+    """replacementStrings: every option list and the whole numbers of the MPE page as steps with names, which is how the
+    MPC's Q-Links and data wheel know them (MPC plugin SDK, docs/ui-reference.md 3.3). Not for lists whose names
+    change with the sound (the filter subtypes, the wavetables, the patches)."""
+    used = {c["key"] for c in panel.C}
+    steps = []
+    for i, p in enumerate(panel.PARAMS):
+        if p["key"] not in used:
+            continue
+        if p.get("options"):
+            names = p["options"]
+        elif p["key"] in ("mpe_channels", "mpe_bend"):
+            names = [str(v) for v in range(p["min"], p["max"] + 1)]
+        else:
+            continue
+        steps.append({"key": "Parameter %d" % i, "value": names})
+    page = sk.tui["pageData"]
+    sk.tui["pageData"] = {"version": page["version"], "componentDefinitions": page["componentDefinitions"],
+                          "replacementStrings": steps, "info": page["info"], "tabs": page["tabs"]}
 
 
 def prune(sk):
@@ -737,6 +830,8 @@ def main():
     for t in range(len(panel.TABS)):
         n += build_page(sk, t)
     restyle_popups(sk)
+    share_keys(sk)
+    named_steps(sk)
     removed = prune(sk)
     json.dump(sk.tui, open(os.path.join(skin, "TUI.json"), "w"), indent=1)
     print("panel_art: %d controls on %d pages drawn, %d images written, %d unused removed" %

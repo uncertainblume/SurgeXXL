@@ -1,6 +1,6 @@
 # SurgeXXL for the MPC plugin SDK
 
-![SurgeXXL, its eight pages](docs/img/pages.png)
+![SurgeXXL, its pages](docs/img/pages.png)
 
 **Surge XT, the Surge Synth Team's open-source hybrid synthesizer, as an instrument plugin for Akai MPC standalone
 hardware, packaged the official way: for MPC OS 3.10.1's External Plugin Support, built to Akai's
@@ -12,7 +12,7 @@ whom none of this would be possible.*
 This is a fork of [SurgeXXL](https://github.com/sunskiefer/SurgeXXL) by **L'Cronx**, who did the real work: they
 put Surge XT 1.3.4's sound engine on the Akai Force, drew its eight pages, mapped every control to the Q-Links and
 wrote the tools and tests around it. Everything that makes this an instrument is theirs. This fork changes how it is
-built and packaged, and adds a 64-bit build.
+built and packaged, adds a 64-bit build and MPE, and since 0.4.0 runs Surge XT 1.4.1.
 
 ## Why this fork exists
 
@@ -27,8 +27,9 @@ you copy to a drive, and a build for the 64-bit MPCs (MPC Live III, MPC XL) as w
 
 **To play MPE on the MPC.** Surge ships a set of patches written for the LinnStrument, and Surge's engine has MPE
 voice handling built in. Those patches are wonderful in Surge on a computer, and I wanted them, played with
-per-note slides and pressure, on an MPC, perhaps as my main LinnStrument synth. Version 0.3.0 adds what that needs;
-see [MPE](#mpe) for what is there and what is still unproven.
+per-note slides and pressure, on an MPC, perhaps as my main LinnStrument synth. Version 0.3.0 added what that needs, and
+0.4.0 does it the way Akai's SDK now describes and puts every MPE patch Surge has in the MPC's own preset list; see
+[MPE](#mpe) for what is there and what is still unproven.
 
 
 
@@ -49,29 +50,32 @@ If anyone finds any of this this super useful and can afford it, send me a tip o
 > - Some things are awkward or missing; see [Known problems](#known-problems).
 > - **No warranty, no liability.** See [Disclaimer](#disclaimer).
 
-Both libraries pass the original project's engine test and the SDK's validator. The SDK's host simulator still
-reports a few browser and popup selector parameters that do not read back exactly (see [Testing](#testing)). Please
-report what you find under Issues.
+Both libraries pass the project's own tests under an emulator, and the package passes the SDK's validator (see
+[Testing](#testing)). Please report what you find under Issues.
 
 | | |
 |---|---|
 | Runs on | MPC OS **3.10.1 or later**. 64-bit: MPC Live III, MPC XL. 32-bit: MPC X, X SE, Live, Live II, One, One+, Key 61, Key 37, Force |
-| Package | `L'Cronx - VST - SurgeXXL/`, about 450 MB unpacked (Surge's whole patch and wavetable library is inside) |
-| Engine | Surge XT 1.3.4, unchanged, with 3008 patches and 761 wavetables |
-| Tested on a device | The original 0.2.0 on an Akai Force (firmware 3.9.1, community loader). This SDK package: 0.3.0 loaded and played with MPE on one MPC Live III; little else, see the warning above |
+| Package | `L'Cronx - VST - SurgeXXL/`, about 525 MB unpacked (Surge's whole patch and wavetable library is inside) |
+| Engine | Surge XT 1.4.1 with 3563 patches and 931 wavetables (up to 0.3.6: Surge XT 1.3.4) |
+| Tested on a device | **0.4.0: not yet, on any.** Before it: 0.3.0 loaded and played with MPE on one MPC Live III; the original 0.2.0 on an Akai Force (firmware 3.9.1, community loader) |
 
 ## Known problems
 
-- **Browsing patches is still limited.** The MPC's own preset list has 672 patches (since 0.3.2: the 63
-  LinnStrument MPE patches and Surge's 609 factory patches; see [Presets](#presets)). The other 2,336 (Surge's
-  third-party collections) are reachable only on the PATCH page (the last tab): `<` and `>` step one patch at a time,
-  `CAT` jumps to the next or previous category, and the PATCH Q-Link turns through the list. There is no list view
-  and no search. Presets in the MPC's list cannot be starred as favorites; see [Presets](#presets).
-- **MPE has had one first test on hardware**, and it worked there: per-note bends and polyphonic aftertouch came
-  through on an MPC Live III with a LinnStrument. Audio glitches were heard, and nothing else about it has been
-  checked on a device. See [MPE](#mpe).
+- **Browsing patches is still limited.** The MPC's own preset list has 819 patches: every MPE patch Surge comes with (217)
+  and its factory patches (see [Presets](#presets)). The other 2,744 (Surge's third-party collections, its templates and
+  tutorials) are reachable only on the PATCH page (the last tab): `<` and `>` step one patch at a time, `CAT` goes to
+  the next or previous folder, and the PATCH Q-Link turns through the list. There is no list view and no search. Presets
+  in the MPC's list cannot be starred as favorites; see [Presets](#presets).
+- **MPE has had one first test on hardware**, with 0.3.0, and it worked there: per-note bends and polyphonic aftertouch
+  came through on an MPC Live III with a LinnStrument. Audio glitches were heard, and nothing else about it has been
+  checked on a device. How the MPC sets a plugin's MPE up by itself (new in 0.4.0) is built to Akai's description and
+  tested against Akai's own test program, not on an MPC. See [MPE](#mpe).
 - **Tested on almost no hardware.** Voice counts and CPU load on each MPC model are unmeasured.
-- **A large package.** About 450 MB on the drive, and it can be slow to copy and to scan.
+- **A large package.** About 525 MB on the drive, and it can be slow to copy and to scan.
+- **Two of Surge's effects are not in it.** Convolution (new in Surge 1.4) costs more than an MPC can spare, and Spring
+  Reverb was left out before; see [0.4.0](#040-surge-xt-141-and-every-mpe-patch-in-the-mpcs-list). A patch that uses one
+  loads with that effect off: 34 of the 3563.
 - **Audio glitches.** The first MPE test heard some, and a brief glitch has been seen around the MPC's autosave. The
   cause has not been found; 0.3.3 removes one suspect (the cost of a save) and adds the tools to look at the rest
   (the benchmark, and the log that 0.3.4 extends).
@@ -79,17 +83,20 @@ report what you find under Issues.
   again (the PATCH page's PANIC also clears it). 0.3.4 lets go of held notes when the MPC resumes the plugin and logs
   what happens; the cause is not known, and it may be the MPC's own MIDI input dropping a note-off, which the plugin
   cannot repair. See [0.3.4](#034-hanging-notes).
-- **A few selector parameters** are flagged by the SDK's host simulator (see [Testing](#testing)).
 
 If you hit something else, it is probably not you. Open an Issue.
 
 ## Install
 
 1. Download `surgexxl-<version>-mpc-sdk.zip` from [Releases](../../releases) and unzip it.
-2. Copy the folder `L'Cronx - VST - SurgeXXL` into a folder named exactly `VST2 Plugins` at the root of a USB
+2. **If you have an older version: delete its folder first** (`L'Cronx - VST - SurgeXXL` inside `VST2 Plugins`). Copying
+   over it would leave some patches behind that have a new name now, and they would show up twice. Your own patches are
+   not in that folder; see below.
+3. Copy the folder `L'Cronx - VST - SurgeXXL` into a folder named exactly `VST2 Plugins` at the root of a USB
    drive, an SD card or the MPC's internal drive.
-3. On the MPC: **Preferences > Enhancements**, turn on **Enable Enhancements** and **External Plugin Support**.
-4. Restart the MPC. SurgeXXL is in the plugin browser under **External Plugins**.
+4. On the MPC: **Preferences > Enhancements (Beta)**, turn on **Enable Enhancements** and **External Plugin Support**.
+5. Restart the MPC (it keeps the pictures of an older version until then). SurgeXXL is in the plugin browser under
+   **External Plugins**.
 
 Over the network instead, with the SDK's own tool (the MPC needs developer mode on; the SDK's
 `docs/install-and-test.md` explains it):
@@ -103,12 +110,88 @@ Updating or removing the plugin never touches it.
 
 ## What this fork changed
 
-Eight versions so far. **0.2.0** (`sdk-v0.2.0`) is the original instrument, repackaged for the SDK with a 64-bit
+Nine versions so far. **0.2.0** (`sdk-v0.2.0`) is the original instrument, repackaged for the SDK with a 64-bit
 build and two crash fixes, and nothing else. **0.3.0** adds MPE. **0.3.1** puts the LinnStrument MPE patches in the
 MPC's preset list. **0.3.2** puts Surge's factory patches there too and adds Auto Load. **0.3.3** makes the project save much lighter
 (the MPC's autosave) and adds a benchmark to run on the MPC. **0.3.4** tries to recover from hanging notes and logs
 what the MPC does to the plugin, so that the cause can be found. **0.3.5** fixes the first save after a project loads
-(measured on a Live III) and improves the benchmark. **0.3.6** makes notes that come without pressure (the MPC's pads) audible on the MPE patches.
+(measured on a Live III) and improves the benchmark. **0.3.6** makes notes that come without pressure (the MPC's pads) audible on the MPE patches. **0.4.0** moves
+to Surge XT 1.4.1 and to version 1.2 of Akai's SDK.
+
+### 0.4.0: Surge XT 1.4.1, and every MPE patch in the MPC's list
+
+Built and tested offline; not yet tried on an MPC.
+
+1. **Surge XT 1.4.1 instead of 1.3.4.** 3563 patches (3008 before) and 931 wavetables (761 before), two new filters (MULTI
+   Fast SVF and MULTI Xpander), a new effect (Floaty Delay), and more than two years of Surge's own fixes. Thirteen of the wavetables
+   are scripts that Surge works out when you pick them; that takes a moment.
+2. **Every MPE patch Surge comes with is in the MPC's preset list: 217.** New are the 135 made for the Exquis and 10 by
+   Luna, beside the 63 for the LinnStrument and the factory's 9. The list now has 819 patches. Its first 700 entries stay
+   where they were, so a project keeps the one it had.
+3. **Picking an MPE patch switches MPE on.** You no longer have to do that by hand. If you want MPE to stay as it is, turn
+   on **Param Lock** beside the switch.
+4. **MPE as Akai's SDK 1.2 describes it.** The plugin tells the MPC that it plays MPE, so the MPC shows its MPE badge and
+   sets the plugin's MPE up from the track's own settings when you add it to a track. **MPE SETUP** on the PATCH page
+   opens a page with the same settings, names and layout as the MPC's own MPE synths: zone, number of channels, bend range,
+   Press, Slide and the two locks. See [MPE](#mpe).
+5. **OPTIONS**, a page behind a button on MOD: what Surge's own window has in its right-click menus, for the control you
+   moved last. Tempo sync, extended range, absolute, on / off, and the control's modes (the LFO's deform types, the filter
+   feedback types and so on).
+6. **Surge's effect and LFO presets**: 295 for the effects, on the FX page, and 128 for the LFOs, on ENV / LFO. These
+   include Surge's formula and MSEG shapes, which could not be reached before except through a patch.
+7. **Better browsing on the PATCH page.** `CAT` now goes from folder to folder. (Until now the list was one alphabet over all
+   folders, so `CAT` went to the next patch in most cases.) **MPE PATCHES ONLY** makes the buttons and the knob stop at MPE
+   patches only. **HELD NOTES STAY ON LOAD** carries the notes you hold over into the next patch.
+8. **A tile and an icon** for the MPC's Sounds mode and Track Edit button. Text is at least as large as Akai's SDK asks for,
+   and buttons are larger where a page had room for it. Q-Links and the data wheel now show the names of a control's
+   choices.
+9. **Faster on the 64-bit MPCs** (Live III, XL). Surge's Airwindows effects worked in a number format that those processors do
+   not have, so every step of the sum was done in software. They now use the processor's own format, the one Surge uses
+   on Windows and on current Macs. Every 64-bit version before this one had the fault. 686 of the patches use such an
+   effect, among them 106 of the 135 Exquis patches; under the emulator the heaviest of them takes less than half the time.
+10. **A patch stays as Surge made it.** By the notes of the framework this plugin is built on, the MPC sends every value that a
+    plugin reports straight back to it. A patch that loads changes nearly every control, so nearly every value came back,
+    and some did not survive that: tempo-synced times were rounded to another note value, and a patch's own wavetable
+    was exchanged for one of the library. Imitated offline, this changed 412 of the 3563 patches (124 of them lost their
+    own wavetable), 9 of the MPE patches among them, and it made a project store each patch whole instead of by its
+    name. The plugin now ignores what is only its own report coming back. The earlier versions worked the same way, so
+    they most likely had this fault on an MPC too.
+11. **Mended on the way:** after a note from a pad, everything a LinnStrument played was pressed harder than it
+    should be, until the next pad (the pad's velocity stayed on as pressure for all notes; since 0.3.6); the picture of
+    the large Pitch knob slid out of its place as it turned; "Bowed String", one of the LinnStrument patches, plays with
+    its own sample tables (Surge 1.4.1 itself refuses them); the browser and list controls that Akai's simulator used to
+    flag now read back and save as they should.
+12. **Left out: Surge's new Convolution effect.** Measured, it does its work in bursts: an estimated 8 to 10 ms on an MPC,
+    where a block of audio has 2.9 ms, which would be heard as dropouts. Three patches use it, none of them an MPE patch.
+    Spring Reverb stays out as before: 31 patches use it, 6 of them for the Exquis. Those patches load with that one
+    effect off.
+
+**The new patches ask for more.** For the same 8-note chord, an Exquis patch takes about twice the processor time of a
+LinnStrument patch. That was measured on a desktop computer; set beside what a Live III measured with an earlier version
+(see [Benchmark](#benchmark)), it gives a rough estimate for that MPC:
+
+| One instance, share of the audio time | LinnStrument patches | Exquis patches |
+|---|---|---|
+| 8 notes at once, typical | about a quarter | about half |
+| 8 notes at once, more than there is | 1 of 63 (Hammered Strings) | 17 of 135 |
+| 4 notes at once, more than there is | none | 2 (Blade, Cold Arrival) |
+
+The 17, heaviest first: Blade, Orion, Elements, Brutus, Cold Arrival, Ophicle, Eyes Of The Tiger, Dreaming Blades, Precision
+Bass, Woaaaa, Physy Contrabass, Dub, Strynth, Whales, Pulp, Bongo Rub and Ficelle. The step from one machine to the other
+was between 4 and 9 for the patches that both measured (6 is used here), so take it as a hint and not as a limit. If a
+patch crackles, turn **Poly Limit** down on the PATCH page; notes that are still fading out count too. The old patches cost
+what they did: 3 in 100 more, measured over the 671 in the old preset list.
+
+**What sounds different.** Surge's authors have changed some patches: 42 of the 63 LinnStrument patches are new files, and
+at least 20 of those have new settings (Miles Trumpet, Dark Crystal Flute, Stratus Clean, Theremin and others). A project
+that holds one of Surge's patches just as it came opens the new version of it; a patch you had edited is saved whole and
+stays as it was. Beyond that, about 60 of the 3008 old patches sound clearly different in the new engine, many of them
+patches that use the Phaser effect. That was measured by playing all 3008 through both; none of the 60 is a LinnStrument
+patch.
+
+**What may need a look in an old project.** Recorded automation of three controls means something else now, because their
+lists are longer: the PATCH, TABLE and PRESET knobs. Everything else is kept: a project saved with 0.3.6 opens with all its
+values, and the 30 patches that Surge has renamed or moved are found under their new names.
 
 ### 0.3.6: pads on the MPE patches
 
@@ -251,9 +334,9 @@ Details and set-up: [MPE](#mpe).
 
 ### What comes next
 
-- **More testing of MPE on real MPCs**, and tracking down the audio glitches heard in the first test.
-- **Real preset files for the MPC's own browser** (folders, and favorites), if the MPC allows it. See
-  [Presets](#presets). This needs a look at how the MPC stores presets on a device before anything is built.
+- **0.4.0 on a real MPC**, with the LinnStrument, and tracking down the audio glitches heard in the first test.
+- **Preset files for the MPC's own browser** (folders, and favorites), which SDK 1.2 now describes. See
+  [Presets](#presets) for why this version still has a built-in list.
 
 ### 0.2.0: the SDK package
 
@@ -276,108 +359,110 @@ produces.
 
 ## MPE
 
-New in 0.3.0. **First test on a device: it works.** On an MPC Live III with a LinnStrument, playing Surge's
-LinnStrument MPE "Bell Piano" patch, per-note bends and polyphonic aftertouch came through. That is one device, one
-controller and one sitting, with some audio glitches; everything else below is still as tested offline.
-
-In that test the LinnStrument went **straight into the plugin track**, with no MIDI track and no port in between.
-So on MPC OS 3.10.1, at least on that device, the MPC does hand this plugin each note's channel. That is the
-simplest set-up and the one to try first. The port route below is the fallback if notes all bend together.
-
-### What is there
-
-- **An MPE switch** on the PATCH page (the last tab), with a **Bend Range** control beside it (1 to 96 semitones,
-  48 by default, which is the MPE standard and the LinnStrument's MPE setting). Both are saved with the MPC project
-  and stay as they are when you load another patch.
-- With MPE on, Surge's own MPE voice handling does the work: each note's **pitch bend** (slides), **pressure**
-  (channel pressure on the note's channel) and **timbre** (CC 74, the LinnStrument's Y axis) reach that note's voice
-  and no other. **Polyphonic aftertouch** reaches the key it was sent for, with MPE on or off. Channel 1 is the
-  global channel: a bend there moves every note, by the scene's own Bend Up / Down.
-- If the controller announces its bend range (the LinnStrument does, with RPN 0), Surge follows it and the Bend
-  Range control shows it.
-- **The plugin's own MIDI port, "SurgeXXL MIDI In".** This is the part that makes MPE possible on an MPC at all,
-  and it comes from the [mpc-mpe](https://github.com/uncertainblume/mpc-mpe) project (see below).
-- A **status line** under the switch: whether the port opened, and the channels note-ons have arrived on by each
-  route (`SurgeXXL MIDI In: ch 2-8 | track: ch 1`). It is there so the routing can be checked on the device.
-
-### Why a MIDI port
-
-The MPC's sequencer records and plays each event's MIDI channel, so one track can hold an MPE performance. But a
-plugin on a track is handed every note-on on channel 1, whatever channel it was played on. MPE depends on each
-note's channel, so MPE through the track cannot work. A plugin can, however, open a MIDI port of its own at
-operating-system level; the MPC lists it beside the hardware ports, and data sent to it keeps its channels. The
-evidence, the measurements and the design are in mpc-mpe's
-[docs/research.md](https://github.com/uncertainblume/mpc-mpe/blob/main/docs/research.md); the port code here
-(`src/alsa_seq.h`) is that project's.
-
-Once the port has delivered anything, SurgeXXL ignores MIDI from its own track (so nothing plays twice) until the
-plugin is loaded again.
+In since 0.3.0, and since 0.4.0 the way Akai's SDK describes it. **One test on a device so far, with 0.3.0:** on an MPC
+Live III with a LinnStrument played **straight into the plugin track**, Surge's LinnStrument MPE "Bell Piano" took per-note
+bends and polyphonic aftertouch. That is one device, one controller and one sitting, with some audio glitches; everything
+else below is tested offline only.
 
 ### Setting it up with a LinnStrument
 
-The simple way (the one that has worked on a device): add a **plugin track** with SurgeXXL, set the track's MIDI
-input to the LinnStrument with Input Channel **All**, turn **MPE** on on the PATCH page, load a patch from the
-**LinnStrument MPE** folders, and play.
+1. **On the LinnStrument** hold the **ChPerNote** button (Per-Split Settings, MIDI Mode): that sets the firmware's MPE setup in
+   one go. By hand it is: MIDI Mode **ChPerNote**, Main channel 1, Per-Note channels 2 and up, Bend Range **48**, Timbre/Y
+   **CC 74**, Loudness/Z **Channel Pressure** (Poly Pressure also works).
+2. **On the MPC** add a **plugin track** with SurgeXXL and set the track's MIDI input to the LinnStrument, Input Channel
+   **All**. If your MPC OS has MPE settings for the track, turn them on before you add the plugin: the MPC then sets the plugin
+   up to match.
+3. **Pick a patch** below one of the `== MPE: ... ==` or `== Exquis: ... ==` headings in the MPC's preset list. That switches
+   MPE on by itself.
+4. **Play, and read the line at the bottom left of the PATCH page.** `Notes from the track: ch 2-8` (or however many
+   channels you play) is right. `ch 1` only means that the MPC gives the plugin every note on one channel: check Input
+   Channel **All**, and if it stays that way use [the port](#if-every-note-bends-together-the-port).
 
-If every note bends together that way, use the plugin's own port instead. On the MPC:
+To hear only what MPE does, switch on **MPE PATCHES ONLY** on the PATCH page: `<`, `>`, `CAT` and the knob then stop at the
+217 MPE patches and nowhere else.
+
+### The settings
+
+The **PATCH** page has the switch, the bend range and **MPE SETUP**, which opens the rest:
+
+| Setting | What it does |
+|---|---|
+| MPE On | Off / On. A patch from an MPE folder switches it on; no patch switches it off |
+| Zone, Channels | Which channels carry the notes. **Lower Zone** (the LinnStrument's): channel 1 for what goes for all notes, a note each on 2 and up. **Upper Zone**: 16, and 15 down. Up to 15 note channels |
+| Bend Range | How far a note's own bend goes, 1 to 96 semitones. 48 is the MPE standard and the LinnStrument's |
+| Press, Slide | Off: the plugin does not listen to the notes' pressure, or to CC 74 (the LinnStrument's Y axis) |
+| Slide moves | **Up and down** around the middle, as Surge has always had it, or **up only** from the bottom (new in Surge 1.4) |
+| Param Lock | One for each half of the page. On: a patch, a preset or a project does not change that half. The MPC switches it on when it sets MPE up itself |
+
+All of it is saved with the MPC project.
+
+- With MPE on, each note's **pitch bend** (slides), **pressure** and **slide** reach that note's voice and no other, through
+  Surge's own MPE voices. **Polyphonic aftertouch** reaches the key it was sent for, with MPE on or off. A bend on the
+  zone's own channel moves every note, by the scene's Bend Up / Down.
+- If the controller announces its bend range or its zone (the LinnStrument does the first), the plugin follows it and shows
+  it, unless Param Lock is on.
+- **The MPC's pads** send no pressure, and many MPE patches take their loudness from it. A note that comes without pressure
+  starts at a pressure equal to its velocity ([0.3.6](#036-pads-on-the-mpe-patches)).
+
+### If every note bends together: the port
+
+Older MPC software hands a plugin on a track every note on channel 1, whatever channel it was played on, and then MPE through
+the track cannot work. For that case the plugin opens **a MIDI port of its own, "SurgeXXL MIDI In"**, at operating-system
+level; the MPC lists it beside the hardware ports, and what is sent to it keeps its channels. This comes from the
+[mpc-mpe](https://github.com/uncertainblume/mpc-mpe) project, whose
+[docs/research.md](https://github.com/uncertainblume/mpc-mpe/blob/main/docs/research.md) has the evidence and the
+measurements; the port code here (`src/alsa_seq.h`) is that project's.
 
 1. Preferences > MIDI / Sync > Input Ports, the LinnStrument's row: **Track** on, **Global** off.
-2. Add a **plugin track** with SurgeXXL. On its PATCH page turn **MPE** on.
+2. Add a **plugin track** with SurgeXXL and pick an MPE patch.
 3. Add a **MIDI track**: MIDI Input Port the LinnStrument, Input Channel **All**; MIDI Output Port **SurgeXXL MIDI
    In**, Output Channel **Any**; Monitor **Auto** (or Merge); record-arm it.
-4. Load a patch from the **LinnStrument MPE** category and play. Record on the MIDI track: every event is stored
-   with its channel and plays back as played.
+4. Play. The line on the PATCH page now names the port and its channels. Record on the MIDI track: every event is stored with
+   its channel and plays back as played.
 
-On the LinnStrument (Per-Split Settings): MIDI Mode **ChPerNote**, Main channel 1, Per-Note channels 2 and up, Bend
-Range **48**, Timbre/Y **CC 74**, Loudness/Z **Channel Pressure** (Poly Pressure also works). Holding the ChPerNote
-button sets the firmware's MPE setup in one go.
-
-Then read the status line. `track: ch 2-8` (the simple way) or `SurgeXXL MIDI In: ch 2-8` (the port), or however
-many channels you play, is right. `ch 1` only
-means the channels were flattened on the way: check Input Channel All and Output Channel Any. `No MIDI port` means
-the MPC did not let the plugin open a port. mpc-mpe's
+Once the port has delivered anything, SurgeXXL ignores MIDI from its own track (so nothing plays twice) until you press
+PANIC or load the plugin again. mpc-mpe's
 [routing guide](https://github.com/uncertainblume/mpc-mpe/blob/main/docs/routing-guide.md) has more recipes and a
 troubleshooting table.
 
 ### What is not known yet
 
-- How this behaves on any MPC other than the one Live III it was tried on, and on the 32-bit models at all.
-- The port is an operating-system feature that Akai's SDK neither documents nor forbids. A later MPC OS could stop
-  listing such ports.
+- How any of this behaves on an MPC other than the one Live III, and on the 32-bit models at all.
+- What the MPC sends when it sets the plugin's MPE up itself. The plugin answers as Akai's document says and passes the check
+  in Akai's own test program; nobody has seen the two meet on a device.
 - Whether recording and playing back an MPE take behaves the same as playing live.
 - Where the audio glitches heard in the first test come from.
-- The plugin now answers yes when the MPC asks whether it understands MPE. What the MPC does differently for a
-  plugin that says yes is undocumented. If the status line ever shows `track: ch 2-8`, the MPC is passing channels
-  to the track directly and the port is not needed.
-- MIDI through the port is timed to the audio block: about 3 ms at the default 128 frames.
+- The port is an operating-system feature that Akai's SDK neither documents nor forbids. A later MPC OS could stop
+  listing such ports. MIDI through it is timed to the audio block: about 3 ms at the default 128 frames.
 
 ## Presets
 
-**0.3.2: built and tested offline; the list of 76 from 0.3.1 has been used on a device, the larger list not yet.**
-
-The MPC shows a plugin's built-in programs in its own preset selector. SurgeXXL offers 700 of them: Surge's
-LinnStrument MPE patches first, then Surge's factory patches, grouped by folder.
+The MPC shows a plugin's built-in programs in its own preset selector. SurgeXXL offers 819 patches there, grouped by folder:
 
 ```
 - Patch page -
-== MPE: Basses ==
+== MPE: Basses ==              the LinnStrument patches (63), 12 folders
 Bass Guitar
 ...
-== Basses ==
+== Basses ==                   Surge's factory patches (609), 15 folders
 ...
-== Leads ==
+== Exquis: Basses ==           new in 0.4.0: the Exquis patches (135), 11 folders
+...
+== MPE: Luna ==                new in 0.4.0: Luna's (10)
+...
+== New in factory ==           new in 0.4.0: two more factory patches
 ...
 ```
 
-- Pick a patch and it loads. Remember to turn **MPE** on (PATCH page) for the MPE patches; the switch is not part
-  of a patch.
+- Pick a patch and it loads. If it is an MPE patch, MPE goes on.
 - `- Patch page -` means "whatever the PATCH page loaded". It is what the list shows after you load some other
   patch from the PATCH page, and picking it does nothing.
 - The headings only group the list; picking one does nothing.
+- New patches are at the end, not sorted in, because a project remembers its preset by its place in the list.
 - Names are cut at 23 characters, the plugin format's limit, so "Vintage Demonic Brass Ensemble" reads
   "Vintage Demonic Brass E".
-- Surge's 2,336 third-party patches (other than the LinnStrument ones) are not in the list. They are on the PATCH
-  page, with Auto Load.
+- The other 2,744 patches (Surge's third-party collections, its templates and tutorials) are on the PATCH page, with Auto
+  Load.
 
 ### Why there are no real folders, and no favorites
 
@@ -388,13 +473,13 @@ Bass Guitar
   plugin's own list is not a file, so there is nothing to mark; to reach one you load the plugin, then choose the
   program. This is the explanation that fits what the SDK documents and what you see on the device; it has not been
   confirmed by testing on a device.
-- **The one route that might give real folders and favorites** is the MPC's own preset files (`.xpl`), which the
-  SDK documents as the MPC's format for presets saved from a plugin's screen. A preset file could hold a tiny
-  instruction ("load this patch"), so thousands would cost little space, be sorted into folders and, being files,
-  be favorited. Whether the MPC browses such files for a plugin installed this way, and where it expects them, is
-  not documented and has to be checked on a device first. That check is the next step.
-- **The 1024 limit is not the MPC's.** It is a cap in the wrapper this plugin is built on. The list of 700 is
-  within it. Whether the MPC's selector scrolls a list that long comfortably is something to find out on a device.
+- **There is a route to real folders now, and it is not taken yet.** Version 1.2 of Akai's SDK describes preset files
+  (`.xpl`), which the MPC shows in folders and which, being files, could be favorites. But it says a plugin may have either a
+  built-in list or preset files, **never both**, so the files would replace the list above. The list has been used on
+  a device and a project remembers its place in it, so this version keeps it; trying the files comes after that.
+- **The 1024 limit is not the MPC's.** It is a cap in the wrapper this plugin is built on. The list of 860 (patches and
+  headings) is within it. Whether the MPC's selector scrolls a list that long comfortably is something to find out on a
+  device.
 
 ## Benchmark
 
@@ -489,23 +574,26 @@ What follows is L'Cronx's documentation of SurgeXXL, kept as written apart from 
 
 ## What's in it
 
-- **Surge XT's engine, unchanged**: 2 scenes, 3 oscillators each (Classic, Sine, Wavetable, S&H Noise, Audio In, FM3,
+- **Surge XT 1.4.1's engine**: 2 scenes, 3 oscillators each (Classic, Sine, Wavetable, S&H Noise, Audio In, FM3,
   FM2, Window, Modern, String, Twist, Alias), 2 filters per voice in 8 configurations with all of Surge's filter types,
   the waveshaper, Amp and Filter EG, 6 voice and 6 scene LFOs (Step Seq, MSEG, Formula and the rest), the modulation
-  matrix, 16 FX slots (every Surge effect but Spring Reverb), the 8 macros; MIDI notes and velocity, pitch bend, channel and poly pressure, mod wheel and the other CCs, sustain.
-- **All the patches and wavetables**: Surge's factory and third-party collections, browsed by category.
+  matrix, 16 FX slots (every Surge effect but Spring Reverb and Convolution), the 8 macros; MIDI notes and velocity, pitch bend, channel and poly pressure, MPE, mod wheel and the other CCs, sustain.
+- **All the patches and wavetables**: Surge's factory and third-party collections, browsed folder by folder; and its presets
+  for effects and LFOs.
 - **Your own**: SAVE writes the sound as `SurgeXXL 001`, `002`... into `/sdcard/SurgeXXL/Patches/SurgeXXL`;
   wavetables (`.wt` or `.wav`) you copy into `/sdcard/SurgeXXL/Wavetables` appear in the list (RESCAN while the
   plugin is open). Your files come first in both lists.
-- **Pictures of the wavetables**: the OSC page draws the selected table (all 761 shipped tables have one).
+- **Pictures of the wavetables**: the OSC page draws the selected table (each of the 918 shipped tables has a picture; the
+  13 that a script works out have none).
 - **Every page on Q-Links**, 8 knobs per Q-Link page, in an order you can change with the SurgeXXL Q-Link Map.
-- **Left out**: Spring Reverb (Surge's own build flags it as not working on 32-bit Linux). The 16 patches that use it
-  load with that slot off. Airwindows (Surge's effect with 56 Airwindows algorithms inside) is in: 538 patches use it.
-  MTS-ESP microtuning is off (it needs a host-wide library); Scala tunings in patches work.
+- **Left out**: Spring Reverb (Surge's own build flags it as not working on 32-bit Linux) and Convolution (too heavy for an
+  MPC, see 0.4.0). The 31 and 3 patches that use them load with that slot off. Airwindows (Surge's effect with 75 Airwindows
+  algorithms inside) is in: 714 patches use it. MTS-ESP microtuning is off (it needs a host-wide library); Scala tunings in
+  patches work.
 
 ## The pages
 
-MPC shows eight tabs. Most pages show **the edited scene** (A or B: the SCENE buttons on MOD and PATCH, Surge's own
+MPC shows eight tabs; two more pages open from a button (OPTIONS on MOD, MPE SETUP on PATCH). Most pages show **the edited scene** (A or B: the SCENE buttons on MOD and PATCH, Surge's own
 "Active Scene") and, where there are several, **the selected** oscillator, LFO or FX slot: pick one and every control
 shows that one.
 
@@ -513,16 +601,18 @@ shows that one.
 |---|---|
 | OSC | OSC 1/2/3, TYPE (12), the type's seven parameters (sliders, named for the type), Keytrack, Retrigger, Pitch, Octave; the wavetable: its name, folder and picture, `<` `>` (one table), `FOLDER` (the folder before / after), RESCAN, TABLE (a Q-Link through the list) |
 | MIXER | Osc 1-3, Ring 1x2, Ring 2x3, Noise: level (fader, value in the window), MUTE, SOLO, ROUTE (F1 / BOTH / F2); Pre-Filter gain; FM routing and depth, Noise Color, Osc Drift; the scene's Volume, Pan, Width |
-| FILTER | Filter configuration (8), waveshaper type and drive; Filter 1 and 2: type, subtype, cutoff, resonance, FEG amount, keytrack; Feedback, Balance, Highpass; Link Resonance, Filter 2 Offset Mode |
-| ENV / LFO | Amp EG and Filter EG: A, D, S, R, Digital / Analog, the three shapes; LFO 1-3 and S-LFO 1-3 (Surge's voice LFOs 1-3 and scene LFOs 1-3): shape, rate, phase, amplitude, deform, trigger, unipolar, and its envelope (delay, attack, hold, decay, sustain, release) |
+| FILTER | Filter configuration (8), waveshaper type and drive; Filter 1 and 2: type (all of Surge 1.4's), subtype, cutoff, resonance, FEG amount, keytrack; Feedback, Balance, Highpass; Link Resonance, Filter 2 Offset Mode |
+| ENV / LFO | Amp EG and Filter EG: A, D, S, R, Digital / Analog, the three shapes; LFO 1-3 and S-LFO 1-3 (Surge's voice LFOs 1-3 and scene LFOs 1-3): shape, rate, phase, amplitude, deform, trigger, unipolar, and its envelope (delay, attack, hold, decay, sustain, release); Surge's LFO presets (`FOLDER`, `<` `>`) |
 | STEP SEQ | The selected LFO's 16 steps (bipolar), loop start and end. The LFO plays them when its shape is Step Seq |
-| MOD | The scene's modulation routings: ROUTING (turn through them; past the last one: NEW), SOURCE, TARGET (LEARN, then touch or turn any control on any page), DEPTH, CLEAR |
-| FX | The 16 slots (A and B inserts, sends, globals 1-4); the selected slot's type, its twelve parameters (named for the type), On; the scene's four send levels and the four returns; FX Chain bypass |
-| PATCH | The patch browser (`<` `>`, `CAT`, PATCH on a Q-Link), LOAD, SAVE, the loaded patch's name; the 8 macros with the patch's own names; Scene A/B, Scene Mode, Play Mode, Poly Limit, Portamento, Bend Up / Down, Split Point, Volume, PANIC; Auto Load; MPE (Off / On), MPE Bend Range and the MPE status line (this fork, 0.3.0). The MPC's own preset selector lists the LinnStrument MPE and factory patches (0.3.2); Auto Load |
+| MOD | The scene's modulation routings: ROUTING (turn through them; past the last one: NEW), SOURCE, TARGET (LEARN, then touch or turn any control on any page), DEPTH, CLEAR; OPTIONS opens the next page |
+| OPTIONS | Surge's right-click menus, for the control you moved last on any page (`<` `>` step through all that have options): four switches (tempo sync, extended range, absolute, on / off, named as Surge names them for that control) and its MODE (deform type, filter feedback type and so on) |
+| FX | The 16 slots (A and B inserts, sends, globals 1-4); the selected slot's type, its twelve parameters (named for the type), On; Surge's presets for that type (`<` `>`); the scene's four send levels and the four returns; FX Chain bypass |
+| PATCH | The patch browser (`<` `>`, `CAT` for the folder before / after, PATCH on a Q-Link), LOAD, SAVE, Auto Load, the loaded patch's name; the 8 macros with the patch's own names; MPE (Off / On), its Bend Range, MPE SETUP, MPE PATCHES ONLY, HELD NOTES STAY ON LOAD and the MPE status line; Scene A/B, Scene Mode, Play Mode, Poly Limit, Portamento, Bend Up / Down, Split Point, Volume, PANIC. The MPC's own preset selector lists the MPE and factory patches |
+| MPE | Opened by MPE SETUP: MPE On, Zone, Channels, Bend Range, Press, Slide, how Slide moves, and the two Param Locks; see [MPE](#mpe) |
 
 The other six voice LFOs and scene LFOs (Surge's 4-6) still run as the patches use them; the pages show 1-3 of each
-because the Force's own automation covers the rest. MSEG and Formula LFOs play as the patch made them (they are
-not edited here).
+because the Force's own automation covers the rest. MSEG and Formula LFOs play as the patch or the LFO preset made them
+(their curves and scripts are not edited here).
 
 ## Folders
 
@@ -574,14 +664,14 @@ publishes the zip. `SXXL_WT_PICTURES=0 ./build.sh` builds without the wavetable 
 ### For MPC OS 3.10.1+ (External Plugin Support, every MPC)
 
 `./build.sh --sdk` builds the plugin folder of Akai's [MPC plugin SDK](https://github.com/inmusic-software/mpc-plugin-builder-sdk)
-instead: `build/sdk/L'Cronx - VST - SurgeXXL/` with `plugin.json`, `VST/surgexxl-arm32.so` (MPC X, Live, One, Key,
+(version 1.2) instead: `build/sdk/L'Cronx - VST - SurgeXXL/` with `plugin.json`, `VST/surgexxl-arm32.so` (MPC X, Live, One, Key,
 Force) and `VST/surgexxl-arm64.so` (MPC Live III, MPC XL), `Plugin Skins/` and Surge's data as `Content/`.
 `SDK_ARCHS=arm64 ./build.sh --sdk` builds one of them only. Copy the folder into `VST2 Plugins` at the root of a
 drive, or install it with the SDK's `tools/mpc_remote.py <ip> add "build/sdk/L'Cronx - VST - SurgeXXL"`; on the MPC,
-Preferences > Enhancements: Enable Enhancements and External Plugin Support. Your files are then in `SurgeXXL` at the
+Preferences > Enhancements (Beta): Enable Enhancements and External Plugin Support. Your files are then in `SurgeXXL` at the
 root of that drive (beside `VST2 Plugins`). The 64-bit build is Surge's engine as it is for aarch64 (NEON, tuned for
-the Cortex-A55 the SDK names); it is tested offline only (`test/run_tests.sh arm64`, the SDK's `host_sim` under
-qemu-aarch64), not yet on a device.
+the Cortex-A55 the SDK names).
+To move to a newer Surge XT, see `src/VENDORED.md`.
 Releases: mpc-vst-plugins' `tools/release.py` (docs/RELEASING.md there), license `GPL-3.0-or-later`.
 
 ## Testing
@@ -589,22 +679,28 @@ Releases: mpc-vst-plugins' `tools/release.py` (docs/RELEASING.md there), license
 `test/run_tests.sh [x86|arm|arm64|all] [--patches all|N]`:
 - `test/engine_test.cpp`: every parameter answers; continuous and option round trips; every Nth patch (or all) loads
   and plays a chord with bounded output, counting the patches that had a removed FX; every FX type plays; the
-  wavetables (picture numbers, a user wavetable added and rescanned); SAVE; the state restored on a second instance;
-  LEARN. On x86 and as the Force build under `qemu-arm`.
-- MPE (0.3.0), in the same test: on a sine patch, the pitch of a held note is measured while per-note bend,
-  pressure, polyphonic aftertouch and timbre are sent on its own channel and on another one, with MPE on and off.
-  The MIDI port itself cannot be tested offline (the emulator has no ALSA sequencer); it is the mpc-mpe code,
-  which that project tests against the ALSA headers.
+  wavetables (picture numbers, a user wavetable added and rescanned, the scripted ones); SAVE; the state restored on a second
+  instance; LEARN; the OPTIONS of every control; every effect and LFO preset. On x86 and, under qemu, as the 32-bit and the
+  64-bit build.
+- MPE, in the same test: on a sine patch, the pitch of a held note is measured while per-note bend, pressure, polyphonic
+  aftertouch and slide are sent on its own channel and on another one, with MPE on and off, in both zones and with each
+  switch and lock. **All 217 MPE patches** are played as a LinnStrument plays them and as a pad does, and none may be silent.
+  The MIDI port itself cannot be tested offline (the emulator has no ALSA sequencer); it is the mpc-mpe code, which that
+  project tests against the ALSA headers.
+- Old projects: `test/fixtures` holds a project saved by the released 0.3.6 itself, and every value in it must come back.
 - mpc-vst-plugins' `tools/host_test.c` on the whole plugin (wrapper and engine): names, set/get, option stepping by
   wheel and Q-Link, the long lists' stepping, popups, note to audio, MPC's STOP quirk, the chunk, CC Q-Links, two threads.
-- The SDK package: the SDK's `tools/validate.py` on the folder (0 errors; one warning, that `Content/` is over
-  256 MB), and its `tools/host-sim` built for ARM and run under qemu on both libraries. `host_sim` passes its load,
-  render, block size and teardown checks, and reports FAIL on a few parameters in its random sweep and state round
-  trip; which ones depends on its random seed. All of them are browser and popup selectors (Patch, Wavetable,
-  Wavetable Picture, and the "List" parameters that say whether a popup is open), which step through a list or are
-  not part of the saved sound. The saved state itself comes back byte for byte. That they are harmless on a device
-  is not yet confirmed.
-- The skin: `./build.sh --skin-only`, then mpc-vst-plugins' `tools/studio.py preview` (the pages above are its output).
+- `test/echo_test.c`: every entry of the MPC's preset list is loaded into two instances, and one of them gets each value it
+  reports sent straight back, as an MPC does it. Both must save the same state.
+- The SDK package: the SDK's `tools/validate.py` on the folder (0 errors, 2 warnings: the smaller buttons and the
+  rows of the option lists are under the 48 pixels it recommends for a finger, and the library is over 256 MB), and its
+  `tools/host-sim` on the plugin, which plays the MPC's part: loading, playing, presets, state, a random sweep of every
+  parameter, and the MPC's MPE messages. It passes. With some random seeds (2 of the 10 tried) it flags the Wavetable
+  Folder and Picture of an oscillator that uses no wavetable: Surge leaves the number of the last one there and does not
+  save it. Nothing you hear depends on it.
+- The skin: `./build.sh --skin-only`, then the SDK's `tools/preview_ui.py`, which also reports text that is too small or too
+  long, controls that are too small to touch, and controls that cover each other (no warnings; the pages above are its
+  output).
 
 ## Credits and licences
 
@@ -616,9 +712,9 @@ Releases: mpc-vst-plugins' `tools/release.py` (docs/RELEASING.md there), license
   (in the file's header and `src/VENDORED.md`).
 - **Surge XT**: the Surge Synth Team and contributors, originally by Claes Johanson (Vember Audio), GPL-3.0-or-later
   (`third_party/surge`, see `src/VENDORED.md`), with its libraries under their own licences: the sst libraries
-  (GPL-3.0, MIT), LuaJIT (MIT), SIMDe (MIT), fmt (MIT), PEGTL (MIT), Mutable Instruments' eurorack code (MIT),
-  libsamplerate (BSD-2), pffft (BSD-like), tuning-library (MIT), sqlite (public domain) and JUCE 7's core, audio
-  basics, audio formats and DSP modules (GPL-3.0). The factory and third-party patches and wavetables are Surge's,
+  (GPL-3.0, MIT), LuaJIT (MIT), Airwindows (MIT), SIMDe (MIT), fmt (MIT), PEGTL (MIT), Mutable Instruments' eurorack code
+  (MIT), r8brain-free-src (MIT), pffft (BSD-like), tuning-library (MIT), binn (Apache-2.0), zstd (BSD) and sqlite (public
+  domain). The factory and third-party patches and wavetables are Surge's,
   by their authors, distributed with Surge under its licence.
 - **Artwork**: Valley Audio's sliders and Rogan knobs (ValleyRackFree, GPL-3.0-or-later; the Rogan knobs are Valley's
   recolouring of VCV's Component Library, CC BY-NC 4.0), VCV's CKSS switch (CC BY-NC 4.0), as in InterzoneXXL;

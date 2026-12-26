@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Build SurgeXXL for MPC OS Gen1 (the Force: armv7-a hard-float, glibc <= 2.31 so it also loads on MPC OS 2.x).
 #   ./build.sh                 the plugin folder in build/package/
-#   ./build.sh --skin-only     just the skin (build/skin/), to look at with test/preview.sh
+#   ./build.sh --skin-only     just the skin (build/skin/), to look at with the MPC plugin SDK's tools/preview_ui.py
 #   ./build.sh --sdk           the MPC plugin SDK folder (MPC OS 3.10.1+, 32- and 64-bit MPCs) in build/sdk/
 # Needs: python3 + Pillow + cairosvg, cmake + ninja, a host gcc (for shadow_art), and Zig (pip install ziglang).
 # No Docker. Output: build/package/L'Cronx - VST - SurgeXXL/ (skin, surgexxl.so and Surge's data folder).
-# Set SXXL_WT_PICTURES=0 to build without the 761 wavetable pictures (a lighter skin, if MPC finds it too heavy).
+# Set SXXL_WT_PICTURES=0 to build without the 918 wavetable pictures (a lighter skin, if MPC finds it too heavy).
 set -euo pipefail
 cd "$(dirname "$0")"
 MPC_VST="${MPC_VST:-$PWD/third_party/mpc-vst-plugins}"
@@ -23,6 +23,7 @@ SHADOW_TITLE_FONT="$PWD/art/fonts/TitilliumWeb-SemiBold.ttf" SHADOW_ART="$PWD/bu
   python3 "$MPC_VST/tools/gen_vst.py" vst.json 2>&1 | grep -v -e "TOUCH" -e "EDGE" || true   # panel_art places every control
 [ -f build/params.h ] && [ -d "build/skin/$NAME/Plugin Skins" ]
 python3 tools/panel_art.py "build/skin/$NAME/Plugin Skins"
+python3 tools/browser_art.py "build/skin/$NAME/Plugin Skins"      # the Sounds mode tile and the Track Edit icon
 python3 "$MPC_VST/tools/skin_check.py" "build/skin/$NAME" || true
 [ "${1:-}" = --skin-only ] && exit 0
 
@@ -61,13 +62,15 @@ if [ "${1:-}" = --sdk ]; then
   "name": "SurgeXXL",
   "manufacturer": "L'Cronx",
   "version": "$VER",
+  "sdk-version": "1.2",
   "format": "vst2",
   "kind": "instrument",
   "uid": "AnSx",
   "category": "Synth",
+  "supportsMPE": true,
   "numInputs": 0,
   "numOutputs": 2,
-$FILES  "description": "Surge XT 1.3.4's sound engine as an MPC instrument, with every Surge factory and third-party patch and wavetable.",
+$FILES  "description": "Surge XT 1.4.1's sound engine as an MPC instrument, with every Surge factory and third-party patch and wavetable, and MPE.",
   "license": "GPL-3.0-or-later"
 }
 JSON

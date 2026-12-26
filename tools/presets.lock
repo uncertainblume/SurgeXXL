@@ -1,0 +1,860 @@
+-	- Patch page -
+-	== MPE: Basses ==
+patches_3rdparty/LinnStrument MPE/Basses/Bass Guitar.fxp	Bass Guitar
+patches_3rdparty/LinnStrument MPE/Basses/Legato Bass.fxp	Legato Bass
+patches_3rdparty/LinnStrument MPE/Basses/String Bass.fxp	String Bass
+-	== MPE: Brass ==
+patches_3rdparty/LinnStrument MPE/Brass/FM Horn.fxp	FM Horn
+patches_3rdparty/LinnStrument MPE/Brass/French Horn Blip.fxp	French Horn Blip
+patches_3rdparty/LinnStrument MPE/Brass/Miles Trumpet.fxp	Miles Trumpet
+patches_3rdparty/LinnStrument MPE/Brass/Sad Subway Horn.fxp	Sad Subway Horn
+patches_3rdparty/LinnStrument MPE/Brass/Soft FM Horn.fxp	Soft FM Horn
+patches_3rdparty/LinnStrument MPE/Brass/Vintage Demonic Brass Ensemble.fxp	Vintage Demonic Brass Ensemble
+-	== MPE: Guitars ==
+patches_3rdparty/LinnStrument MPE/Guitars/Feedback Guitar.fxp	Feedback Guitar
+patches_3rdparty/LinnStrument MPE/Guitars/LP Bridge.fxp	LP Bridge
+patches_3rdparty/LinnStrument MPE/Guitars/LP Bridge + Chorus.fxp	LP Bridge + Chorus
+patches_3rdparty/LinnStrument MPE/Guitars/Overdriven Guitar.fxp	Overdriven Guitar
+patches_3rdparty/LinnStrument MPE/Guitars/Overdriven Guitar + Wah.fxp	Overdriven Guitar + Wah
+patches_3rdparty/LinnStrument MPE/Guitars/Pedal Steel.fxp	Pedal Steel
+patches_3rdparty/LinnStrument MPE/Guitars/Shrill Distorted Guitar.fxp	Shrill Distorted Guitar
+patches_3rdparty/LinnStrument MPE/Guitars/Stratus Clean.fxp	Stratus Clean
+patches_3rdparty/LinnStrument MPE/Guitars/Stratus Overdriven.fxp	Stratus Overdriven
+-	== MPE: Keys ==
+patches_3rdparty/LinnStrument MPE/Keys/Acoustic Grand.fxp	Acoustic Grand
+patches_3rdparty/LinnStrument MPE/Keys/Bell Piano.fxp	Bell Piano
+patches_3rdparty/LinnStrument MPE/Keys/Clavi.fxp	Clavi
+patches_3rdparty/LinnStrument MPE/Keys/DX Electric Piano.fxp	DX Electric Piano
+patches_3rdparty/LinnStrument MPE/Keys/EP + Pad.fxp	EP + Pad
+patches_3rdparty/LinnStrument MPE/Keys/Pulse Wave EP.fxp	Pulse Wave EP
+patches_3rdparty/LinnStrument MPE/Keys/Rhody EP.fxp	Rhody EP
+patches_3rdparty/LinnStrument MPE/Keys/Soft Tine Piano.fxp	Soft Tine Piano
+patches_3rdparty/LinnStrument MPE/Keys/Wurly EP.fxp	Wurly EP
+-	== MPE: Leads ==
+patches_3rdparty/LinnStrument MPE/Leads/Screaming Octaves.fxp	Screaming Octaves
+patches_3rdparty/LinnStrument MPE/Leads/Snarling Cat.fxp	Snarling Cat
+patches_3rdparty/LinnStrument MPE/Leads/Theremin.fxp	Theremin
+-	== MPE: Organs ==
+patches_3rdparty/LinnStrument MPE/Organs/Drawbar Organ 1.fxp	Drawbar Organ 1
+patches_3rdparty/LinnStrument MPE/Organs/Drawbar Organ 2.fxp	Drawbar Organ 2
+-	== MPE: Pads ==
+patches_3rdparty/LinnStrument MPE/Pads/Cathedral Bell Pad.fxp	Cathedral Bell Pad
+patches_3rdparty/LinnStrument MPE/Pads/Ghost Bell Pad.fxp	Ghost Bell Pad
+patches_3rdparty/LinnStrument MPE/Pads/Hammered Strings.fxp	Hammered Strings
+patches_3rdparty/LinnStrument MPE/Pads/Pulse Wave & Filter.fxp	Pulse Wave & Filter
+patches_3rdparty/LinnStrument MPE/Pads/Warm Pad.fxp	Warm Pad
+-	== MPE: Percussion ==
+patches_3rdparty/LinnStrument MPE/Percussion/Filtered Noise Drums.fxp	Filtered Noise Drums
+patches_3rdparty/LinnStrument MPE/Percussion/Long Decay Toms.fxp	Long Decay Toms
+-	== MPE: Plucks ==
+patches_3rdparty/LinnStrument MPE/Plucks/Guzhengish.fxp	Guzhengish
+patches_3rdparty/LinnStrument MPE/Plucks/Koto.fxp	Koto
+patches_3rdparty/LinnStrument MPE/Plucks/Pluck And Sing.fxp	Pluck And Sing
+-	== MPE: Strings ==
+patches_3rdparty/LinnStrument MPE/Strings/Bowed String.fxp	Bowed String
+patches_3rdparty/LinnStrument MPE/Strings/Cello.fxp	Cello
+patches_3rdparty/LinnStrument MPE/Strings/Dark Cello.fxp	Dark Cello
+patches_3rdparty/LinnStrument MPE/Strings/Ensemble Strings.fxp	Ensemble Strings
+patches_3rdparty/LinnStrument MPE/Strings/Erhu.fxp	Erhu
+patches_3rdparty/LinnStrument MPE/Strings/Hurdy Gurdy.fxp	Hurdy Gurdy
+patches_3rdparty/LinnStrument MPE/Strings/Solo Strings.fxp	Solo Strings
+-	== MPE: Vox ==
+patches_3rdparty/LinnStrument MPE/Vox/Talking Synth (Adult).fxp	Talking Synth (Adult)
+patches_3rdparty/LinnStrument MPE/Vox/Talking Synth (Alien).fxp	Talking Synth (Alien)
+patches_3rdparty/LinnStrument MPE/Vox/Talking Synth (Child).fxp	Talking Synth (Child)
+patches_3rdparty/LinnStrument MPE/Vox/Talking Synth (Young Adult).fxp	Talking Synth (Young Adult)
+-	== MPE: Winds ==
+patches_3rdparty/LinnStrument MPE/Winds/Bass Ocarina.fxp	Bass Ocarina
+patches_3rdparty/LinnStrument MPE/Winds/Beer Flute.fxp	Beer Flute
+patches_3rdparty/LinnStrument MPE/Winds/Dark Crystal Flute.fxp	Dark Crystal Flute
+patches_3rdparty/LinnStrument MPE/Winds/Duduk.fxp	Duduk
+patches_3rdparty/LinnStrument MPE/Winds/Flute.fxp	Flute
+patches_3rdparty/LinnStrument MPE/Winds/Glassy Wind.fxp	Glassy Wind
+patches_3rdparty/LinnStrument MPE/Winds/Harmonica Overdrive.fxp	Harmonica Overdrive
+patches_3rdparty/LinnStrument MPE/Winds/Hollow Wind Tube.fxp	Hollow Wind Tube
+patches_3rdparty/LinnStrument MPE/Winds/Moon Flute.fxp	Moon Flute
+patches_3rdparty/LinnStrument MPE/Winds/Ocarina.fxp	Ocarina
+-	== Basses ==
+patches_factory/Basses/Attacky.fxp	Attacky
+patches_factory/Basses/Bass 1.fxp	Bass 1
+patches_factory/Basses/Bass 2.fxp	Bass 2
+patches_factory/Basses/Bass 3.fxp	Bass 3
+patches_factory/Basses/Bass 4.fxp	Bass 4
+patches_factory/Basses/Bass 5.fxp	Bass 5
+patches_factory/Basses/Behemoth.fxp	Behemoth
+patches_factory/Basses/Crush Bass.fxp	Crush Bass
+patches_factory/Basses/Deep End.fxp	Deep End
+patches_factory/Basses/Digibass.fxp	Digibass
+patches_factory/Basses/Dist Bass 1.fxp	Dist Bass 1
+patches_factory/Basses/Dist Bass 2.fxp	Dist Bass 2
+patches_factory/Basses/Distorted Bass.fxp	Distorted Bass
+patches_factory/Basses/Distorted FM.fxp	Distorted FM
+patches_factory/Basses/Distorted MW.fxp	Distorted MW
+patches_factory/Basses/Doomsday.fxp	Doomsday
+patches_factory/Basses/E-Bass.fxp	E-Bass
+patches_factory/Basses/Eighties Drone.fxp	Eighties Drone
+patches_factory/Basses/Evilous.fxp	Evilous
+patches_factory/Basses/Fingered.fxp	Fingered
+patches_factory/Basses/FM Bass 1.fxp	FM Bass 1
+patches_factory/Basses/FM Bass 2.fxp	FM Bass 2
+patches_factory/Basses/FM Bass 3.fxp	FM Bass 3
+patches_factory/Basses/FM Bass 4.fxp	FM Bass 4
+patches_factory/Basses/FM Bass 5.fxp	FM Bass 5
+patches_factory/Basses/FM Bass 6.fxp	FM Bass 6
+patches_factory/Basses/FM Combo.fxp	FM Combo
+patches_factory/Basses/FM Slap.fxp	FM Slap
+patches_factory/Basses/Helmeto.fxp	Helmeto
+patches_factory/Basses/Lord Sawtooth.fxp	Lord Sawtooth
+patches_factory/Basses/Mellow.fxp	Mellow
+patches_factory/Basses/Metal Square.fxp	Metal Square
+patches_factory/Basses/Mmm... Pointy!.fxp	Mmm... Pointy!
+patches_factory/Basses/Piano Bass.fxp	Piano Bass
+patches_factory/Basses/Plain.fxp	Plain
+patches_factory/Basses/Ring Mayhem.fxp	Ring Mayhem
+patches_factory/Basses/Rubber Bass.fxp	Rubber Bass
+patches_factory/Basses/Rumble.fxp	Rumble
+patches_factory/Basses/Saw Lo-Fi.fxp	Saw Lo-Fi
+patches_factory/Basses/Schnell.fxp	Schnell
+patches_factory/Basses/Slow.fxp	Slow
+patches_factory/Basses/Smoothie.fxp	Smoothie
+patches_factory/Basses/Square Bass.fxp	Square Bass
+patches_factory/Basses/Squared.fxp	Squared
+patches_factory/Basses/Stable.fxp	Stable
+patches_factory/Basses/Static 1.fxp	Static 1
+patches_factory/Basses/Static 2.fxp	Static 2
+patches_factory/Basses/Stone.fxp	Stone
+patches_factory/Basses/Sub 1.fxp	Sub 1
+patches_factory/Basses/Sub 2.fxp	Sub 2
+patches_factory/Basses/Sub 3.fxp	Sub 3
+patches_factory/Basses/Sub 4.fxp	Sub 4
+patches_factory/Basses/Sub Square.fxp	Sub Square
+patches_factory/Basses/Tacky 1.fxp	Tacky 1
+patches_factory/Basses/Tacky 2.fxp	Tacky 2
+patches_factory/Basses/Theme.fxp	Theme
+patches_factory/Basses/Wide Bassline.fxp	Wide Bassline
+patches_factory/Basses/Width.fxp	Width
+patches_factory/Basses/WT Bass.fxp	WT Bass
+-	== Brass ==
+patches_factory/Brass/Brassy.fxp	Brassy
+patches_factory/Brass/Buggy Brass.fxp	Buggy Brass
+patches_factory/Brass/Crisp Noise Brass.fxp	Crisp Noise Brass
+patches_factory/Brass/JX-10 Double Brass.fxp	JX-10 Double Brass
+patches_factory/Brass/OB-8 Jump.fxp	OB-8 Jump
+patches_factory/Brass/Plastic Brass.fxp	Plastic Brass
+patches_factory/Brass/Reso Brassy.fxp	Reso Brassy
+patches_factory/Brass/Synth Brass 1.fxp	Synth Brass 1
+patches_factory/Brass/Synth Brass 2.fxp	Synth Brass 2
+patches_factory/Brass/Synth Brass 3.fxp	Synth Brass 3
+patches_factory/Brass/Toto Brass.fxp	Toto Brass
+-	== Chords ==
+patches_factory/Chords/Inharmonic Stab.fxp	Inharmonic Stab
+patches_factory/Chords/Maj-Min Saw.fxp	Maj-Min Saw
+patches_factory/Chords/Maj-Min Stab.fxp	Maj-Min Stab
+patches_factory/Chords/Major 7 MkI.fxp	Major 7 MkI
+patches_factory/Chords/Major 7 MkII.fxp	Major 7 MkII
+patches_factory/Chords/Minor 7.fxp	Minor 7
+patches_factory/Chords/Minor Chord Retro Stab.fxp	Minor Chord Retro Stab
+patches_factory/Chords/Tek Stab.fxp	Tek Stab
+-	== FX ==
+patches_factory/FX/Aggero.fxp	Aggero
+patches_factory/FX/Alarm.fxp	Alarm
+patches_factory/FX/Aliens.fxp	Aliens
+patches_factory/FX/Bork.fxp	Bork
+patches_factory/FX/Busy.fxp	Busy
+patches_factory/FX/Chaotry.fxp	Chaotry
+patches_factory/FX/Crackling.fxp	Crackling
+patches_factory/FX/Damage Dealer.fxp	Damage Dealer
+patches_factory/FX/Die-ie-ie.fxp	Die-ie-ie
+patches_factory/FX/Dishonest.fxp	Dishonest
+patches_factory/FX/DTMF.fxp	DTMF
+patches_factory/FX/Evil Sucker Seq.fxp	Evil Sucker Seq
+patches_factory/FX/Fireworks.fxp	Fireworks
+patches_factory/FX/Fry's Holophoner.fxp	Fry's Holophoner
+patches_factory/FX/Geiger.fxp	Geiger
+patches_factory/FX/Harm.fxp	Harm
+patches_factory/FX/Health Care.fxp	Health Care
+patches_factory/FX/Metal Pluck.fxp	Metal Pluck
+patches_factory/FX/Radio Noise.fxp	Radio Noise
+patches_factory/FX/Rather Low.fxp	Rather Low
+patches_factory/FX/Space Adventure 1.fxp	Space Adventure 1
+patches_factory/FX/Space Adventure 2.fxp	Space Adventure 2
+patches_factory/FX/Space Cadet.fxp	Space Cadet
+patches_factory/FX/Spooky Fish.fxp	Spooky Fish
+patches_factory/FX/Unsettler.fxp	Unsettler
+patches_factory/FX/Vinyl.fxp	Vinyl
+-	== Keys ==
+patches_factory/Keys/Artificial 1.fxp	Artificial 1
+patches_factory/Keys/Artificial 2.fxp	Artificial 2
+patches_factory/Keys/Church.fxp	Church
+patches_factory/Keys/Circus 1.fxp	Circus 1
+patches_factory/Keys/Circus 2.fxp	Circus 2
+patches_factory/Keys/Digi Harpsi.fxp	Digi Harpsi
+patches_factory/Keys/Dirt.fxp	Dirt
+patches_factory/Keys/DX EP.fxp	DX EP
+patches_factory/Keys/EP 1.fxp	EP 1
+patches_factory/Keys/EP 2.fxp	EP 2
+patches_factory/Keys/Experiment.fxp	Experiment
+patches_factory/Keys/House Organ.fxp	House Organ
+patches_factory/Keys/Organ 1.fxp	Organ 1
+patches_factory/Keys/Organ 2.fxp	Organ 2
+patches_factory/Keys/Organ 3.fxp	Organ 3
+patches_factory/Keys/Soft Suitcase.fxp	Soft Suitcase
+-	== Leads ==
+patches_factory/Leads/µcomputer.fxp	µcomputer
+patches_factory/Leads/Acidofil.fxp	Acidofil
+patches_factory/Leads/Agroculture.fxp	Agroculture
+patches_factory/Leads/Asymptote.fxp	Asymptote
+patches_factory/Leads/Bad Childhood.fxp	Bad Childhood
+patches_factory/Leads/Banjo Remains.fxp	Banjo Remains
+patches_factory/Leads/Banter.fxp	Banter
+patches_factory/Leads/Bee.fxp	Bee
+patches_factory/Leads/Bitten.fxp	Bitten
+patches_factory/Leads/Boll.fxp	Boll
+patches_factory/Leads/Broken One.fxp	Broken One
+patches_factory/Leads/Butter.fxp	Butter
+patches_factory/Leads/Caveman.fxp	Caveman
+patches_factory/Leads/Cell.fxp	Cell
+patches_factory/Leads/Chatter.fxp	Chatter
+patches_factory/Leads/Classic Lead 1.fxp	Classic Lead 1
+patches_factory/Leads/Classic Lead 2.fxp	Classic Lead 2
+patches_factory/Leads/Classical.fxp	Classical
+patches_factory/Leads/Clean Shit.fxp	Clean Shit
+patches_factory/Leads/Condom.fxp	Condom
+patches_factory/Leads/Cottage.fxp	Cottage
+patches_factory/Leads/Cray.fxp	Cray
+patches_factory/Leads/Crisp PWM.fxp	Crisp PWM
+patches_factory/Leads/Digi It.fxp	Digi It
+patches_factory/Leads/Digi Portalead.fxp	Digi Portalead
+patches_factory/Leads/Distortionworks.fxp	Distortionworks
+patches_factory/Leads/DNA Sequencer.fxp	DNA Sequencer
+patches_factory/Leads/Dome.fxp	Dome
+patches_factory/Leads/Duck and Cover.fxp	Duck and Cover
+patches_factory/Leads/Eight.fxp	Eight
+patches_factory/Leads/Etwas.fxp	Etwas
+patches_factory/Leads/Fairy.fxp	Fairy
+patches_factory/Leads/Flawed Science.fxp	Flawed Science
+patches_factory/Leads/Fluff.fxp	Fluff
+patches_factory/Leads/FM Is Growing On Me.fxp	FM Is Growing On Me
+patches_factory/Leads/FM Rock.fxp	FM Rock
+patches_factory/Leads/Formant Pulse.fxp	Formant Pulse
+patches_factory/Leads/Fuji.fxp	Fuji
+patches_factory/Leads/Fundament.fxp	Fundament
+patches_factory/Leads/Fyllo Dual.fxp	Fyllo Dual
+patches_factory/Leads/Gallium Arsenic.fxp	Gallium Arsenic
+patches_factory/Leads/Generic.fxp	Generic
+patches_factory/Leads/Gliss Lead.fxp	Gliss Lead
+patches_factory/Leads/Harsh.fxp	Harsh
+patches_factory/Leads/Harsher.fxp	Harsher
+patches_factory/Leads/Hippo.fxp	Hippo
+patches_factory/Leads/Hof.fxp	Hof
+patches_factory/Leads/In The Distance.fxp	In The Distance
+patches_factory/Leads/Kilkenny.fxp	Kilkenny
+patches_factory/Leads/Koala 1.fxp	Koala 1
+patches_factory/Leads/Koala 2.fxp	Koala 2
+patches_factory/Leads/Kurasu.fxp	Kurasu
+patches_factory/Leads/Labcoat.fxp	Labcoat
+patches_factory/Leads/Later.fxp	Later
+patches_factory/Leads/Legoland.fxp	Legoland
+patches_factory/Leads/Lera.fxp	Lera
+patches_factory/Leads/Light.fxp	Light
+patches_factory/Leads/Log Log.fxp	Log Log
+patches_factory/Leads/Long Stocking.fxp	Long Stocking
+patches_factory/Leads/Markov.fxp	Markov
+patches_factory/Leads/Moogy Saw.fxp	Moogy Saw
+patches_factory/Leads/Mosquito.fxp	Mosquito
+patches_factory/Leads/Motion.fxp	Motion
+patches_factory/Leads/Mundane.fxp	Mundane
+patches_factory/Leads/Nastyfication.fxp	Nastyfication
+patches_factory/Leads/Not Nearly As Harsh.fxp	Not Nearly As Harsh
+patches_factory/Leads/Octave Dodger.fxp	Octave Dodger
+patches_factory/Leads/Oldest Trick In The Book MW.fxp	Oldest Trick In The Book MW
+patches_factory/Leads/Organ Donor.fxp	Organ Donor
+patches_factory/Leads/Owl.fxp	Owl
+patches_factory/Leads/Panda.fxp	Panda
+patches_factory/Leads/Pet.fxp	Pet
+patches_factory/Leads/Phase Pass.fxp	Phase Pass
+patches_factory/Leads/Photon.fxp	Photon
+patches_factory/Leads/Play Nice.fxp	Play Nice
+patches_factory/Leads/Probability.fxp	Probability
+patches_factory/Leads/Qealchee.fxp	Qealchee
+patches_factory/Leads/Quick Basic.fxp	Quick Basic
+patches_factory/Leads/Quirp.fxp	Quirp
+patches_factory/Leads/Quiz.fxp	Quiz
+patches_factory/Leads/Radon.fxp	Radon
+patches_factory/Leads/Resofest 1.fxp	Resofest 1
+patches_factory/Leads/Resofest 2.fxp	Resofest 2
+patches_factory/Leads/Resofest 3.fxp	Resofest 3
+patches_factory/Leads/Resofest 4.fxp	Resofest 4
+patches_factory/Leads/Riemann.fxp	Riemann
+patches_factory/Leads/Rough.fxp	Rough
+patches_factory/Leads/Rundfunk Funk.fxp	Rundfunk Funk
+patches_factory/Leads/Saw Octaves.fxp	Saw Octaves
+patches_factory/Leads/Scooped.fxp	Scooped
+patches_factory/Leads/Scream Lead.fxp	Scream Lead
+patches_factory/Leads/Screamer.fxp	Screamer
+patches_factory/Leads/Screamy Verby.fxp	Screamy Verby
+patches_factory/Leads/Semi-clip.fxp	Semi-clip
+patches_factory/Leads/Serial.fxp	Serial
+patches_factory/Leads/Shanai.fxp	Shanai
+patches_factory/Leads/Sharpish.fxp	Sharpish
+patches_factory/Leads/Sheep Clothing MW.fxp	Sheep Clothing MW
+patches_factory/Leads/Simple ATC.fxp	Simple ATC
+patches_factory/Leads/Simpler Times.fxp	Simpler Times
+patches_factory/Leads/Sine Lead.fxp	Sine Lead
+patches_factory/Leads/Sine-Saw Acidish.fxp	Sine-Saw Acidish
+patches_factory/Leads/Smoothness World Cup.fxp	Smoothness World Cup
+patches_factory/Leads/Smoothy Hollow.fxp	Smoothy Hollow
+patches_factory/Leads/Somewhere MW.fxp	Somewhere MW
+patches_factory/Leads/Square.fxp	Square
+patches_factory/Leads/Squelch.fxp	Squelch
+patches_factory/Leads/Squiggly.fxp	Squiggly
+patches_factory/Leads/Stepmother.fxp	Stepmother
+patches_factory/Leads/Sweepy.fxp	Sweepy
+patches_factory/Leads/Sync Harmonics.fxp	Sync Harmonics
+patches_factory/Leads/Sync Lead.fxp	Sync Lead
+patches_factory/Leads/Synth Guitar 1.fxp	Synth Guitar 1
+patches_factory/Leads/Synth Guitar 2.fxp	Synth Guitar 2
+patches_factory/Leads/Talky 1 MW.fxp	Talky 1 MW
+patches_factory/Leads/Talky 2 MW.fxp	Talky 2 MW
+patches_factory/Leads/Tank Top.fxp	Tank Top
+patches_factory/Leads/Tight Bassline.fxp	Tight Bassline
+patches_factory/Leads/Tok.fxp	Tok
+patches_factory/Leads/Tolk.fxp	Tolk
+patches_factory/Leads/Triple.fxp	Triple
+patches_factory/Leads/Turbo.fxp	Turbo
+patches_factory/Leads/Turbo Solo.fxp	Turbo Solo
+patches_factory/Leads/Untamed.fxp	Untamed
+patches_factory/Leads/Up Down.fxp	Up Down
+patches_factory/Leads/Very Chorus.fxp	Very Chorus
+patches_factory/Leads/Violini Solo.fxp	Violini Solo
+patches_factory/Leads/Vocal Lead.fxp	Vocal Lead
+patches_factory/Leads/WG 01.fxp	WG 01
+patches_factory/Leads/Wombat.fxp	Wombat
+patches_factory/Leads/Zero Zero One.fxp	Zero Zero One
+-	== MPE ==
+patches_factory/MPE/Baritonosaurus Saxus.fxp	Baritonosaurus Saxus
+patches_factory/MPE/Bloom.fxp	Bloom
+patches_factory/MPE/Coteaux du Giennois.fxp	Coteaux du Giennois
+patches_factory/MPE/Lead With A Bell Attack.fxp	Lead With A Bell Attack
+patches_factory/MPE/Moving Day In The Caves.fxp	Moving Day In The Caves
+patches_factory/MPE/Pad Plink 'n' Move.fxp	Pad Plink 'n' Move
+patches_factory/MPE/Sticky.fxp	Sticky
+patches_factory/MPE/The Elephant Told You.fxp	The Elephant Told You
+patches_factory/MPE/The Shoebox.fxp	The Shoebox
+-	== Pads ==
+patches_factory/Pads/Alias Pornography.fxp	Alias Pornography
+patches_factory/Pads/Assymetry.fxp	Assymetry
+patches_factory/Pads/Bell Pad.fxp	Bell Pad
+patches_factory/Pads/Bells and Sweep.fxp	Bells and Sweep
+patches_factory/Pads/Bright.fxp	Bright
+patches_factory/Pads/Burden.fxp	Burden
+patches_factory/Pads/Canadians.fxp	Canadians
+patches_factory/Pads/Choir Pad Thing.fxp	Choir Pad Thing
+patches_factory/Pads/Chowning.fxp	Chowning
+patches_factory/Pads/Communication.fxp	Communication
+patches_factory/Pads/Computers In Space.fxp	Computers In Space
+patches_factory/Pads/Death To Gator.fxp	Death To Gator
+patches_factory/Pads/Distant.fxp	Distant
+patches_factory/Pads/Distorted Choir 1.fxp	Distorted Choir 1
+patches_factory/Pads/Distorted Choir 2.fxp	Distorted Choir 2
+patches_factory/Pads/Endgame.fxp	Endgame
+patches_factory/Pads/Flux Capacitor.fxp	Flux Capacitor
+patches_factory/Pads/FM Pad.fxp	FM Pad
+patches_factory/Pads/Formants MW.fxp	Formants MW
+patches_factory/Pads/Ghost Pad.fxp	Ghost Pad
+patches_factory/Pads/Gliss Movement.fxp	Gliss Movement
+patches_factory/Pads/Growth.fxp	Growth
+patches_factory/Pads/Harmonic Sweep.fxp	Harmonic Sweep
+patches_factory/Pads/Harsh Saw.fxp	Harsh Saw
+patches_factory/Pads/Hmm....fxp	Hmm...
+patches_factory/Pads/Legacy.fxp	Legacy
+patches_factory/Pads/Louder.fxp	Louder
+patches_factory/Pads/MKS-70 Warm Pad.fxp	MKS-70 Warm Pad
+patches_factory/Pads/Moody Statement.fxp	Moody Statement
+patches_factory/Pads/MW Pulsating.fxp	MW Pulsating
+patches_factory/Pads/Newton Was Evil.fxp	Newton Was Evil
+patches_factory/Pads/Ooh.fxp	Ooh
+patches_factory/Pads/Pad 1.fxp	Pad 1
+patches_factory/Pads/Pad 2 MW.fxp	Pad 2 MW
+patches_factory/Pads/Pad 3.fxp	Pad 3
+patches_factory/Pads/Pad 4.fxp	Pad 4
+patches_factory/Pads/Pad 5.fxp	Pad 5
+patches_factory/Pads/Pad 6.fxp	Pad 6
+patches_factory/Pads/Pad 7.fxp	Pad 7
+patches_factory/Pads/Pad 8.fxp	Pad 8
+patches_factory/Pads/Primes.fxp	Primes
+patches_factory/Pads/Retro Choir.fxp	Retro Choir
+patches_factory/Pads/Ringing.fxp	Ringing
+patches_factory/Pads/Robochoir 1.fxp	Robochoir 1
+patches_factory/Pads/Robochoir 2.fxp	Robochoir 2
+patches_factory/Pads/Safety.fxp	Safety
+patches_factory/Pads/Sawteeth.fxp	Sawteeth
+patches_factory/Pads/Semiconductor.fxp	Semiconductor
+patches_factory/Pads/Semihaunt.fxp	Semihaunt
+patches_factory/Pads/Smooth Dist.fxp	Smooth Dist
+patches_factory/Pads/Sparkly.fxp	Sparkly
+patches_factory/Pads/Sprinkly.fxp	Sprinkly
+patches_factory/Pads/Still.fxp	Still
+patches_factory/Pads/Stretch.fxp	Stretch
+patches_factory/Pads/Subtle Comb Strings.fxp	Subtle Comb Strings
+patches_factory/Pads/Sunday.fxp	Sunday
+patches_factory/Pads/Super.fxp	Super
+patches_factory/Pads/Synth Choir MW O-Ah.fxp	Synth Choir MW O-Ah
+patches_factory/Pads/Verb Pad.fxp	Verb Pad
+patches_factory/Pads/Well.fxp	Well
+patches_factory/Pads/Winter Warmer.fxp	Winter Warmer
+patches_factory/Pads/Worried.fxp	Worried
+patches_factory/Pads/Xbox 1.fxp	Xbox 1
+patches_factory/Pads/Xbox 2.fxp	Xbox 2
+patches_factory/Pads/Yeti Funeral.fxp	Yeti Funeral
+-	== Percussion ==
+patches_factory/Percussion/Drum One.fxp	Drum One
+patches_factory/Percussion/Kick 909ish.fxp	Kick 909ish
+patches_factory/Percussion/Kick Tech 1.fxp	Kick Tech 1
+patches_factory/Percussion/Kick Tech 2.fxp	Kick Tech 2
+patches_factory/Percussion/Snare Tight.fxp	Snare Tight
+patches_factory/Percussion/Synth Tom 1.fxp	Synth Tom 1
+patches_factory/Percussion/Synth Tom 2.fxp	Synth Tom 2
+patches_factory/Percussion/Synth Tom 3.fxp	Synth Tom 3
+patches_factory/Percussion/Verber.fxp	Verber
+-	== Plucks ==
+patches_factory/Plucks/80s Gliss.fxp	80s Gliss
+patches_factory/Plucks/ACME.fxp	ACME
+patches_factory/Plucks/Agropop.fxp	Agropop
+patches_factory/Plucks/Ambient E-Guitar.fxp	Ambient E-Guitar
+patches_factory/Plucks/Artificial.fxp	Artificial
+patches_factory/Plucks/Asymmetry.fxp	Asymmetry
+patches_factory/Plucks/Battered Beauty.fxp	Battered Beauty
+patches_factory/Plucks/Bell 1.fxp	Bell 1
+patches_factory/Plucks/Bell 2.fxp	Bell 2
+patches_factory/Plucks/Belle.fxp	Belle
+patches_factory/Plucks/Bite.fxp	Bite
+patches_factory/Plucks/Blekinge.fxp	Blekinge
+patches_factory/Plucks/Brut de Bollebygd.fxp	Brut de Bollebygd
+patches_factory/Plucks/Clean.fxp	Clean
+patches_factory/Plucks/CLRKSWRD.fxp	CLRKSWRD
+patches_factory/Plucks/Comb Pluck.fxp	Comb Pluck
+patches_factory/Plucks/Convex.fxp	Convex
+patches_factory/Plucks/Cuto.fxp	Cuto
+patches_factory/Plucks/Delay Dancer.fxp	Delay Dancer
+patches_factory/Plucks/Delay Pops 1.fxp	Delay Pops 1
+patches_factory/Plucks/Delay Pops 2.fxp	Delay Pops 2
+patches_factory/Plucks/Delay Pops 3.fxp	Delay Pops 3
+patches_factory/Plucks/Delay Pops 4.fxp	Delay Pops 4
+patches_factory/Plucks/Delay Pops 5.fxp	Delay Pops 5
+patches_factory/Plucks/Diamonds.fxp	Diamonds
+patches_factory/Plucks/E-Guitar.fxp	E-Guitar
+patches_factory/Plucks/East.fxp	East
+patches_factory/Plucks/Enhanced Forest.fxp	Enhanced Forest
+patches_factory/Plucks/Falling Down.fxp	Falling Down
+patches_factory/Plucks/Fantasy Bell.fxp	Fantasy Bell
+patches_factory/Plucks/Fluortant.fxp	Fluortant
+patches_factory/Plucks/FM Pluck.fxp	FM Pluck
+patches_factory/Plucks/FM Poops.fxp	FM Poops
+patches_factory/Plucks/Fog.fxp	Fog
+patches_factory/Plucks/Forever.fxp	Forever
+patches_factory/Plucks/Freedom Fries.fxp	Freedom Fries
+patches_factory/Plucks/Friendly.fxp	Friendly
+patches_factory/Plucks/Frog.fxp	Frog
+patches_factory/Plucks/Gliss Pluck.fxp	Gliss Pluck
+patches_factory/Plucks/Gliss Pluck Distorted.fxp	Gliss Pluck Distorted
+patches_factory/Plucks/Good Childhood.fxp	Good Childhood
+patches_factory/Plucks/Guitar.fxp	Guitar
+patches_factory/Plucks/Half FM.fxp	Half FM
+patches_factory/Plucks/Happy.fxp	Happy
+patches_factory/Plucks/Harmonics 1.fxp	Harmonics 1
+patches_factory/Plucks/Harmonics 2.fxp	Harmonics 2
+patches_factory/Plucks/Hasselhoff.fxp	Hasselhoff
+patches_factory/Plucks/Hybrid 1.fxp	Hybrid 1
+patches_factory/Plucks/Hybrid 2.fxp	Hybrid 2
+patches_factory/Plucks/Icebreaker.fxp	Icebreaker
+patches_factory/Plucks/Late Fall.fxp	Late Fall
+patches_factory/Plucks/Light 1.fxp	Light 1
+patches_factory/Plucks/Light 2.fxp	Light 2
+patches_factory/Plucks/Lighter.fxp	Lighter
+patches_factory/Plucks/Lil' Exploders.fxp	Lil' Exploders
+patches_factory/Plucks/Lo-Fi Pluck.fxp	Lo-Fi Pluck
+patches_factory/Plucks/Magic Music Box.fxp	Magic Music Box
+patches_factory/Plucks/Magical Guitar.fxp	Magical Guitar
+patches_factory/Plucks/Man Machine.fxp	Man Machine
+patches_factory/Plucks/Messy.fxp	Messy
+patches_factory/Plucks/Metallic.fxp	Metallic
+patches_factory/Plucks/Mol.fxp	Mol
+patches_factory/Plucks/Mollusk.fxp	Mollusk
+patches_factory/Plucks/Mr. Sparkle.fxp	Mr. Sparkle
+patches_factory/Plucks/MW Morph.fxp	MW Morph
+patches_factory/Plucks/Mystic.fxp	Mystic
+patches_factory/Plucks/Nice Pluck 1.fxp	Nice Pluck 1
+patches_factory/Plucks/Nice Pluck 2.fxp	Nice Pluck 2
+patches_factory/Plucks/Nice Pluck 3.fxp	Nice Pluck 3
+patches_factory/Plucks/Nice Pluck 4.fxp	Nice Pluck 4
+patches_factory/Plucks/Nice Pluck 5.fxp	Nice Pluck 5
+patches_factory/Plucks/Nolla.fxp	Nolla
+patches_factory/Plucks/Norrland.fxp	Norrland
+patches_factory/Plucks/Piano Remains 1.fxp	Piano Remains 1
+patches_factory/Plucks/Piano Remains 2.fxp	Piano Remains 2
+patches_factory/Plucks/Pie.fxp	Pie
+patches_factory/Plucks/Pinkerton Tinfurter.fxp	Pinkerton Tinfurter
+patches_factory/Plucks/Pol Pot.fxp	Pol Pot
+patches_factory/Plucks/Pulsar.fxp	Pulsar
+patches_factory/Plucks/Pulsii.fxp	Pulsii
+patches_factory/Plucks/Pure Square.fxp	Pure Square
+patches_factory/Plucks/Retrofit.fxp	Retrofit
+patches_factory/Plucks/Reverend B.fxp	Reverend B
+patches_factory/Plucks/Rutherford Menskin MW.fxp	Rutherford Menskin MW
+patches_factory/Plucks/Saw Pluck.fxp	Saw Pluck
+patches_factory/Plucks/Scrape Pluck.fxp	Scrape Pluck
+patches_factory/Plucks/Sharpness.fxp	Sharpness
+patches_factory/Plucks/Simple PW.fxp	Simple PW
+patches_factory/Plucks/Simple Waveguide.fxp	Simple Waveguide
+patches_factory/Plucks/Sinus Verby Pops.fxp	Sinus Verby Pops
+patches_factory/Plucks/Snap.fxp	Snap
+patches_factory/Plucks/Soft Space Oboe Pops.fxp	Soft Space Oboe Pops
+patches_factory/Plucks/Soft Sync Saw.fxp	Soft Sync Saw
+patches_factory/Plucks/Soift.fxp	Soift
+patches_factory/Plucks/Spell.fxp	Spell
+patches_factory/Plucks/Square Blinks.fxp	Square Blinks
+patches_factory/Plucks/Square Pop.fxp	Square Pop
+patches_factory/Plucks/Sync Echo.fxp	Sync Echo
+patches_factory/Plucks/Sync Pluck.fxp	Sync Pluck
+patches_factory/Plucks/Sync Square Pluck.fxp	Sync Square Pluck
+patches_factory/Plucks/That Comb Magic.fxp	That Comb Magic
+patches_factory/Plucks/The 1980s.fxp	The 1980s
+patches_factory/Plucks/Thingamajob.fxp	Thingamajob
+patches_factory/Plucks/Tinker.fxp	Tinker
+patches_factory/Plucks/Trancy.fxp	Trancy
+patches_factory/Plucks/Ultra Violet.fxp	Ultra Violet
+patches_factory/Plucks/VHS Soundtrack.fxp	VHS Soundtrack
+patches_factory/Plucks/Wire.fxp	Wire
+patches_factory/Plucks/Wire MW.fxp	Wire MW
+patches_factory/Plucks/Woody.fxp	Woody
+patches_factory/Plucks/You Fairy.fxp	You Fairy
+-	== Polysynths ==
+patches_factory/Polysynths/1804.fxp	1804
+patches_factory/Polysynths/Ahh Polly.fxp	Ahh Polly
+patches_factory/Polysynths/Analyse.fxp	Analyse
+patches_factory/Polysynths/Anthemish 1.fxp	Anthemish 1
+patches_factory/Polysynths/Anthemish 2.fxp	Anthemish 2
+patches_factory/Polysynths/Anthemish 3.fxp	Anthemish 3
+patches_factory/Polysynths/Bolibompa.fxp	Bolibompa
+patches_factory/Polysynths/Boss.fxp	Boss
+patches_factory/Polysynths/Call.fxp	Call
+patches_factory/Polysynths/Concave.fxp	Concave
+patches_factory/Polysynths/Dirty Hole.fxp	Dirty Hole
+patches_factory/Polysynths/Disturbing Resonance.fxp	Disturbing Resonance
+patches_factory/Polysynths/Embarrass.fxp	Embarrass
+patches_factory/Polysynths/Eyan.fxp	Eyan
+patches_factory/Polysynths/Failure.fxp	Failure
+patches_factory/Polysynths/Fast Poly.fxp	Fast Poly
+patches_factory/Polysynths/Fat Curtis.fxp	Fat Curtis
+patches_factory/Polysynths/Filter Mod.fxp	Filter Mod
+patches_factory/Polysynths/Filter Sweep.fxp	Filter Sweep
+patches_factory/Polysynths/FM Poly.fxp	FM Poly
+patches_factory/Polysynths/Fonk.fxp	Fonk
+patches_factory/Polysynths/Formant Sweep.fxp	Formant Sweep
+patches_factory/Polysynths/Fun With Feedback.fxp	Fun With Feedback
+patches_factory/Polysynths/Gentle.fxp	Gentle
+patches_factory/Polysynths/Havoc.fxp	Havoc
+patches_factory/Polysynths/Hombre.fxp	Hombre
+patches_factory/Polysynths/Hugeness.fxp	Hugeness
+patches_factory/Polysynths/Instant Coffee PWM.fxp	Instant Coffee PWM
+patches_factory/Polysynths/Japanese Space-ulation Wheel.fxp	Japanese Space-ulation Wheel
+patches_factory/Polysynths/Japanese Unison.fxp	Japanese Unison
+patches_factory/Polysynths/Jim.fxp	Jim
+patches_factory/Polysynths/Juno-60 Strings.fxp	Juno-60 Strings
+patches_factory/Polysynths/Jupiter-8.fxp	Jupiter-8
+patches_factory/Polysynths/Keep 'em Coming.fxp	Keep 'em Coming
+patches_factory/Polysynths/Korg Triton.fxp	Korg Triton
+patches_factory/Polysynths/Larger.fxp	Larger
+patches_factory/Polysynths/Licht.fxp	Licht
+patches_factory/Polysynths/MacLaurin.fxp	MacLaurin
+patches_factory/Polysynths/Mega Mega.fxp	Mega Mega
+patches_factory/Polysynths/Megasynth 1.fxp	Megasynth 1
+patches_factory/Polysynths/Megasynth 2.fxp	Megasynth 2
+patches_factory/Polysynths/Megasynth 3.fxp	Megasynth 3
+patches_factory/Polysynths/Megasynth 4.fxp	Megasynth 4
+patches_factory/Polysynths/Melon.fxp	Melon
+patches_factory/Polysynths/Messy.fxp	Messy
+patches_factory/Polysynths/Metal Chonk.fxp	Metal Chonk
+patches_factory/Polysynths/MG.fxp	MG
+patches_factory/Polysynths/Noise Tone.fxp	Noise Tone
+patches_factory/Polysynths/Notched Saws.fxp	Notched Saws
+patches_factory/Polysynths/Oberheim Dreams.fxp	Oberheim Dreams
+patches_factory/Polysynths/Oiro.fxp	Oiro
+patches_factory/Polysynths/Ol' Sampler.fxp	Ol' Sampler
+patches_factory/Polysynths/Old Square.fxp	Old Square
+patches_factory/Polysynths/Oldie.fxp	Oldie
+patches_factory/Polysynths/Past Tense.fxp	Past Tense
+patches_factory/Polysynths/Phasey.fxp	Phasey
+patches_factory/Polysynths/Play Louder.fxp	Play Louder
+patches_factory/Polysynths/Ploppy.fxp	Ploppy
+patches_factory/Polysynths/Poly Ahhs.fxp	Poly Ahhs
+patches_factory/Polysynths/Poly Lala.fxp	Poly Lala
+patches_factory/Polysynths/Polymoog.fxp	Polymoog
+patches_factory/Polysynths/PPG Choir.fxp	PPG Choir
+patches_factory/Polysynths/PPG Dreams.fxp	PPG Dreams
+patches_factory/Polysynths/Prophet VS.fxp	Prophet VS
+patches_factory/Polysynths/PWM Avenger.fxp	PWM Avenger
+patches_factory/Polysynths/Quantization Choice.fxp	Quantization Choice
+patches_factory/Polysynths/Quasi.fxp	Quasi
+patches_factory/Polysynths/Quote.fxp	Quote
+patches_factory/Polysynths/Ralph.fxp	Ralph
+patches_factory/Polysynths/Reset.fxp	Reset
+patches_factory/Polysynths/Retrofit.fxp	Retrofit
+patches_factory/Polysynths/Retrograde.fxp	Retrograde
+patches_factory/Polysynths/Rez.fxp	Rez
+patches_factory/Polysynths/Ring Sweep.fxp	Ring Sweep
+patches_factory/Polysynths/Ringo.fxp	Ringo
+patches_factory/Polysynths/Ruler.fxp	Ruler
+patches_factory/Polysynths/Rusty.fxp	Rusty
+patches_factory/Polysynths/Separate Ways.fxp	Separate Ways
+patches_factory/Polysynths/Serious Distortion.fxp	Serious Distortion
+patches_factory/Polysynths/Shenanigans.fxp	Shenanigans
+patches_factory/Polysynths/Simplistic.fxp	Simplistic
+patches_factory/Polysynths/Sine Saw.fxp	Sine Saw
+patches_factory/Polysynths/Sine Saw 7.fxp	Sine Saw 7
+patches_factory/Polysynths/Sizzling Sweep.fxp	Sizzling Sweep
+patches_factory/Polysynths/Skatteverket.fxp	Skatteverket
+patches_factory/Polysynths/Slow Poly MW.fxp	Slow Poly MW
+patches_factory/Polysynths/Smooth Stabs.fxp	Smooth Stabs
+patches_factory/Polysynths/Space FM.fxp	Space FM
+patches_factory/Polysynths/Spacematron.fxp	Spacematron
+patches_factory/Polysynths/Spik.fxp	Spik
+patches_factory/Polysynths/Step Portamento.fxp	Step Portamento
+patches_factory/Polysynths/Super Jupiter.fxp	Super Jupiter
+patches_factory/Polysynths/Taikonaut.fxp	Taikonaut
+patches_factory/Polysynths/Tarnce.fxp	Tarnce
+patches_factory/Polysynths/Thynchronization.fxp	Thynchronization
+patches_factory/Polysynths/Uni 1.fxp	Uni 1
+patches_factory/Polysynths/Uni 2.fxp	Uni 2
+patches_factory/Polysynths/Uni Saw FB.fxp	Uni Saw FB
+patches_factory/Polysynths/Vel 2 Cutoff.fxp	Vel 2 Cutoff
+patches_factory/Polysynths/Violini Poly.fxp	Violini Poly
+patches_factory/Polysynths/Waver.fxp	Waver
+patches_factory/Polysynths/Xpander 1.fxp	Xpander 1
+patches_factory/Polysynths/Xpander 2.fxp	Xpander 2
+patches_factory/Polysynths/Zizzly Saw.fxp	Zizzly Saw
+-	== Sequences ==
+patches_factory/Sequences/Acid Seq 1.fxp	Acid Seq 1
+patches_factory/Sequences/Acid Seq 2.fxp	Acid Seq 2
+patches_factory/Sequences/Acid Seq 3.fxp	Acid Seq 3
+patches_factory/Sequences/Barrelish.fxp	Barrelish
+patches_factory/Sequences/Bell Seq.fxp	Bell Seq
+patches_factory/Sequences/Bit Seq.fxp	Bit Seq
+patches_factory/Sequences/Burial Ground.fxp	Burial Ground
+patches_factory/Sequences/Calm.fxp	Calm
+patches_factory/Sequences/Comb Seq.fxp	Comb Seq
+patches_factory/Sequences/Damn Aliens.fxp	Damn Aliens
+patches_factory/Sequences/Distorted Glassy Seq.fxp	Distorted Glassy Seq
+patches_factory/Sequences/Evilish.fxp	Evilish
+patches_factory/Sequences/FB Seq.fxp	FB Seq
+patches_factory/Sequences/Fifth Seq.fxp	Fifth Seq
+patches_factory/Sequences/Filter Buildup.fxp	Filter Buildup
+patches_factory/Sequences/FM Motion Sweep.fxp	FM Motion Sweep
+patches_factory/Sequences/FM Seq.fxp	FM Seq
+patches_factory/Sequences/Fold Sseq.fxp	Fold Sseq
+patches_factory/Sequences/Game On 1.fxp	Game On 1
+patches_factory/Sequences/Game On 2.fxp	Game On 2
+patches_factory/Sequences/Game On 3.fxp	Game On 3
+patches_factory/Sequences/Gate Chord.fxp	Gate Chord
+patches_factory/Sequences/Hovercar Championship.fxp	Hovercar Championship
+patches_factory/Sequences/I Want To Get Well.fxp	I Want To Get Well
+patches_factory/Sequences/Madness.fxp	Madness
+patches_factory/Sequences/Multi Seq.fxp	Multi Seq
+patches_factory/Sequences/Noise Bass.fxp	Noise Bass
+patches_factory/Sequences/Noise Seq.fxp	Noise Seq
+patches_factory/Sequences/Octave Arp.fxp	Octave Arp
+patches_factory/Sequences/One Key Wonder.fxp	One Key Wonder
+patches_factory/Sequences/Phase 1.fxp	Phase 1
+patches_factory/Sequences/Phase 2.fxp	Phase 2
+patches_factory/Sequences/Retrig Me.fxp	Retrig Me
+patches_factory/Sequences/S&H Classic.fxp	S&H Classic
+patches_factory/Sequences/Seq 1234.fxp	Seq 1234
+patches_factory/Sequences/Sine Sequencer 1.fxp	Sine Sequencer 1
+patches_factory/Sequences/Step Phaser.fxp	Step Phaser
+patches_factory/Sequences/Sync Accident.fxp	Sync Accident
+patches_factory/Sequences/Sync Arp.fxp	Sync Arp
+patches_factory/Sequences/Table Seq.fxp	Table Seq
+patches_factory/Sequences/Tyskland.fxp	Tyskland
+patches_factory/Sequences/Wabbit MW.fxp	Wabbit MW
+patches_factory/Sequences/Wavesequence 01.fxp	Wavesequence 01
+patches_factory/Sequences/When Good Combs Go Bad.fxp	When Good Combs Go Bad
+-	== Splits ==
+patches_factory/Splits/Bass+Drums.fxp	Bass+Drums
+patches_factory/Splits/Future Split.fxp	Future Split
+patches_factory/Splits/Game On 4 MW Split.fxp	Game On 4 MW Split
+patches_factory/Splits/Sine Sequencer 2.fxp	Sine Sequencer 2
+patches_factory/Splits/Split Personality.fxp	Split Personality
+-	== Vocoder ==
+patches_factory/Vocoder/Noise.fxp	Noise
+patches_factory/Vocoder/Pop.fxp	Pop
+patches_factory/Vocoder/Solo.fxp	Solo
+-	== Winds ==
+patches_factory/Winds/Clarinet.fxp	Clarinet
+patches_factory/Winds/Cyber Flute.fxp	Cyber Flute
+patches_factory/Winds/Dreamy Flute.fxp	Dreamy Flute
+patches_factory/Winds/Fake Ethno.fxp	Fake Ethno
+patches_factory/Winds/Flute 1.fxp	Flute 1
+patches_factory/Winds/Flute 2.fxp	Flute 2
+patches_factory/Winds/Low.fxp	Low
+patches_factory/Winds/Tragic Winds.fxp	Tragic Winds
+-	== Exquis: Ambiance ==
+patches_3rdparty/Exquis MPE/Ambiance/Blade.fxp	Blade
+patches_3rdparty/Exquis MPE/Ambiance/Brutus.fxp	Brutus
+patches_3rdparty/Exquis MPE/Ambiance/Dad.fxp	Dad
+patches_3rdparty/Exquis MPE/Ambiance/Isolation.fxp	Isolation
+-	== Exquis: Basses ==
+patches_3rdparty/Exquis MPE/Basses/3x101.fxp	3x101
+patches_3rdparty/Exquis MPE/Basses/Big Car.fxp	Big Car
+patches_3rdparty/Exquis MPE/Basses/Big Saw.fxp	Big Saw
+patches_3rdparty/Exquis MPE/Basses/Fat Growl.fxp	Fat Growl
+patches_3rdparty/Exquis MPE/Basses/Hook FM.fxp	Hook FM
+patches_3rdparty/Exquis MPE/Basses/Infra Threat.fxp	Infra Threat
+patches_3rdparty/Exquis MPE/Basses/Jigsaw.fxp	Jigsaw
+patches_3rdparty/Exquis MPE/Basses/Low Key Funky.fxp	Low Key Funky
+patches_3rdparty/Exquis MPE/Basses/Mawg.fxp	Mawg
+patches_3rdparty/Exquis MPE/Basses/Moogy Reese.fxp	Moogy Reese
+patches_3rdparty/Exquis MPE/Basses/Never Settle.fxp	Never Settle
+patches_3rdparty/Exquis MPE/Basses/Precision Bass.fxp	Precision Bass
+patches_3rdparty/Exquis MPE/Basses/Resurrection.fxp	Resurrection
+patches_3rdparty/Exquis MPE/Basses/Risible.fxp	Risible
+patches_3rdparty/Exquis MPE/Basses/Sharmall.fxp	Sharmall
+patches_3rdparty/Exquis MPE/Basses/Slapalog.fxp	Slapalog
+patches_3rdparty/Exquis MPE/Basses/Sub.fxp	Sub
+patches_3rdparty/Exquis MPE/Basses/Trance.fxp	Trance
+patches_3rdparty/Exquis MPE/Basses/Voco.fxp	Voco
+-	== Exquis: Brass ==
+patches_3rdparty/Exquis MPE/Brass/Abyss.fxp	Abyss
+patches_3rdparty/Exquis MPE/Brass/Barbrass.fxp	Barbrass
+patches_3rdparty/Exquis MPE/Brass/Batbrass.fxp	Batbrass
+patches_3rdparty/Exquis MPE/Brass/Brass Yourself.fxp	Brass Yourself
+patches_3rdparty/Exquis MPE/Brass/Brasscore.fxp	Brasscore
+patches_3rdparty/Exquis MPE/Brass/Morphing.fxp	Morphing
+patches_3rdparty/Exquis MPE/Brass/Swumpet.fxp	Swumpet
+-	== Exquis: FX ==
+patches_3rdparty/Exquis MPE/FX/Carton.fxp	Carton
+patches_3rdparty/Exquis MPE/FX/Dystopia.fxp	Dystopia
+-	== Exquis: Keys ==
+patches_3rdparty/Exquis MPE/Keys/Artificial.fxp	Artificial
+patches_3rdparty/Exquis MPE/Keys/Awaken.fxp	Awaken
+patches_3rdparty/Exquis MPE/Keys/Chimes.fxp	Chimes
+patches_3rdparty/Exquis MPE/Keys/Churchy.fxp	Churchy
+patches_3rdparty/Exquis MPE/Keys/Democe.fxp	Democe
+patches_3rdparty/Exquis MPE/Keys/Dirty House.fxp	Dirty House
+patches_3rdparty/Exquis MPE/Keys/Dub.fxp	Dub
+patches_3rdparty/Exquis MPE/Keys/Family Piano.fxp	Family Piano
+patches_3rdparty/Exquis MPE/Keys/Glass Of Speech.fxp	Glass Of Speech
+patches_3rdparty/Exquis MPE/Keys/Ham World.fxp	Ham World
+patches_3rdparty/Exquis MPE/Keys/Hammorgan.fxp	Hammorgan
+patches_3rdparty/Exquis MPE/Keys/Harpsi Tech.fxp	Harpsi Tech
+patches_3rdparty/Exquis MPE/Keys/Life.fxp	Life
+patches_3rdparty/Exquis MPE/Keys/Magic Whistle.fxp	Magic Whistle
+patches_3rdparty/Exquis MPE/Keys/Neuro Beat.fxp	Neuro Beat
+patches_3rdparty/Exquis MPE/Keys/Phobos.fxp	Phobos
+patches_3rdparty/Exquis MPE/Keys/Pixel.fxp	Pixel
+patches_3rdparty/Exquis MPE/Keys/Prof Horm.fxp	Prof Horm
+patches_3rdparty/Exquis MPE/Keys/Quirkey.fxp	Quirkey
+patches_3rdparty/Exquis MPE/Keys/Sand Storm.fxp	Sand Storm
+patches_3rdparty/Exquis MPE/Keys/Surgitzer.fxp	Surgitzer
+patches_3rdparty/Exquis MPE/Keys/Trident.fxp	Trident
+patches_3rdparty/Exquis MPE/Keys/Underworld.fxp	Underworld
+patches_3rdparty/Exquis MPE/Keys/Woaaaa.fxp	Woaaaa
+-	== Exquis: Leads ==
+patches_3rdparty/Exquis MPE/Leads/Aerodynamics.fxp	Aerodynamics
+patches_3rdparty/Exquis MPE/Leads/Augmented.fxp	Augmented
+patches_3rdparty/Exquis MPE/Leads/Basic Acid.fxp	Basic Acid
+patches_3rdparty/Exquis MPE/Leads/Basic Saw.fxp	Basic Saw
+patches_3rdparty/Exquis MPE/Leads/Basic Square.fxp	Basic Square
+patches_3rdparty/Exquis MPE/Leads/Basic Triangle.fxp	Basic Triangle
+patches_3rdparty/Exquis MPE/Leads/Daft.fxp	Daft
+patches_3rdparty/Exquis MPE/Leads/F-Lead.fxp	F-Lead
+patches_3rdparty/Exquis MPE/Leads/Fortune Chip.fxp	Fortune Chip
+patches_3rdparty/Exquis MPE/Leads/Grizz Lead.fxp	Grizz Lead
+patches_3rdparty/Exquis MPE/Leads/Multi Scraw.fxp	Multi Scraw
+patches_3rdparty/Exquis MPE/Leads/Naoua.fxp	Naoua
+patches_3rdparty/Exquis MPE/Leads/Sand.fxp	Sand
+patches_3rdparty/Exquis MPE/Leads/Single Space Turtle.fxp	Single Space Turtle
+patches_3rdparty/Exquis MPE/Leads/Stupid Voice.fxp	Stupid Voice
+patches_3rdparty/Exquis MPE/Leads/Surgical Love.fxp	Surgical Love
+patches_3rdparty/Exquis MPE/Leads/Uneasynth.fxp	Uneasynth
+-	== Exquis: Pads ==
+patches_3rdparty/Exquis MPE/Pads/Atlan.fxp	Atlan
+patches_3rdparty/Exquis MPE/Pads/Atom.fxp	Atom
+patches_3rdparty/Exquis MPE/Pads/Carbon.fxp	Carbon
+patches_3rdparty/Exquis MPE/Pads/Cold Arrival.fxp	Cold Arrival
+patches_3rdparty/Exquis MPE/Pads/Deep Abyss.fxp	Deep Abyss
+patches_3rdparty/Exquis MPE/Pads/Dreaming Blades.fxp	Dreaming Blades
+patches_3rdparty/Exquis MPE/Pads/Dreamy.fxp	Dreamy
+patches_3rdparty/Exquis MPE/Pads/Elements.fxp	Elements
+patches_3rdparty/Exquis MPE/Pads/Eyes Of The Tiger.fxp	Eyes Of The Tiger
+patches_3rdparty/Exquis MPE/Pads/Lazy.fxp	Lazy
+patches_3rdparty/Exquis MPE/Pads/Long Story Long.fxp	Long Story Long
+patches_3rdparty/Exquis MPE/Pads/Man Research.fxp	Man Research
+patches_3rdparty/Exquis MPE/Pads/Ophicle.fxp	Ophicle
+patches_3rdparty/Exquis MPE/Pads/Orion.fxp	Orion
+patches_3rdparty/Exquis MPE/Pads/Smoonk.fxp	Smoonk
+patches_3rdparty/Exquis MPE/Pads/Whales.fxp	Whales
+patches_3rdparty/Exquis MPE/Pads/Winter Woody.fxp	Winter Woody
+patches_3rdparty/Exquis MPE/Pads/Zeus.fxp	Zeus
+-	== Exquis: Plucks ==
+patches_3rdparty/Exquis MPE/Plucks/Alone In The Jungle.fxp	Alone In The Jungle
+patches_3rdparty/Exquis MPE/Plucks/Beauty.fxp	Beauty
+patches_3rdparty/Exquis MPE/Plucks/Belleditary.fxp	Belleditary
+patches_3rdparty/Exquis MPE/Plucks/Bongo Rub.fxp	Bongo Rub
+patches_3rdparty/Exquis MPE/Plucks/Bright.fxp	Bright
+patches_3rdparty/Exquis MPE/Plucks/Dirty Case.fxp	Dirty Case
+patches_3rdparty/Exquis MPE/Plucks/Game Off.fxp	Game Off
+patches_3rdparty/Exquis MPE/Plucks/Glockarama.fxp	Glockarama
+patches_3rdparty/Exquis MPE/Plucks/Hard Tropic.fxp	Hard Tropic
+patches_3rdparty/Exquis MPE/Plucks/Reindeer.fxp	Reindeer
+patches_3rdparty/Exquis MPE/Plucks/Ring A Bell.fxp	Ring A Bell
+patches_3rdparty/Exquis MPE/Plucks/Weird Church.fxp	Weird Church
+patches_3rdparty/Exquis MPE/Plucks/XyloFoM.fxp	XyloFoM
+-	== Exquis: Sequences ==
+patches_3rdparty/Exquis MPE/Sequences/Arpinsky.fxp	Arpinsky
+patches_3rdparty/Exquis MPE/Sequences/Kicks 'n' Hats.fxp	Kicks 'n' Hats
+patches_3rdparty/Exquis MPE/Sequences/Laser Hats.fxp	Laser Hats
+patches_3rdparty/Exquis MPE/Sequences/Lo-Fi.fxp	Lo-Fi
+patches_3rdparty/Exquis MPE/Sequences/My Big Jersey.fxp	My Big Jersey
+patches_3rdparty/Exquis MPE/Sequences/Outer Space.fxp	Outer Space
+patches_3rdparty/Exquis MPE/Sequences/Starlane.fxp	Starlane
+patches_3rdparty/Exquis MPE/Sequences/Supernova.fxp	Supernova
+patches_3rdparty/Exquis MPE/Sequences/Temple Of Synths.fxp	Temple Of Synths
+-	== Exquis: Strings ==
+patches_3rdparty/Exquis MPE/Strings/Akoustik.fxp	Akoustik
+patches_3rdparty/Exquis MPE/Strings/Ari Acoustic.fxp	Ari Acoustic
+patches_3rdparty/Exquis MPE/Strings/Cello From Beyond.fxp	Cello From Beyond
+patches_3rdparty/Exquis MPE/Strings/County.fxp	County
+patches_3rdparty/Exquis MPE/Strings/Ficelle.fxp	Ficelle
+patches_3rdparty/Exquis MPE/Strings/Gib's Solid Guitar.fxp	Gib's Solid Guitar
+patches_3rdparty/Exquis MPE/Strings/Huge Epic.fxp	Huge Epic
+patches_3rdparty/Exquis MPE/Strings/Lost Cello.fxp	Lost Cello
+patches_3rdparty/Exquis MPE/Strings/Mr Cloche.fxp	Mr Cloche
+patches_3rdparty/Exquis MPE/Strings/Physy Cello.fxp	Physy Cello
+patches_3rdparty/Exquis MPE/Strings/Physy Contrabass.fxp	Physy Contrabass
+patches_3rdparty/Exquis MPE/Strings/Physy Viola.fxp	Physy Viola
+patches_3rdparty/Exquis MPE/Strings/Physy Violin.fxp	Physy Violin
+patches_3rdparty/Exquis MPE/Strings/Rock.fxp	Rock
+patches_3rdparty/Exquis MPE/Strings/Strynth.fxp	Strynth
+patches_3rdparty/Exquis MPE/Strings/Synfinite Strings.fxp	Synfinite Strings
+-	== Exquis: Winds ==
+patches_3rdparty/Exquis MPE/Winds/Endemik.fxp	Endemik
+patches_3rdparty/Exquis MPE/Winds/Fil Flute Recorder.fxp	Fil Flute Recorder
+patches_3rdparty/Exquis MPE/Winds/Pulp.fxp	Pulp
+patches_3rdparty/Exquis MPE/Winds/Saxophonk.fxp	Saxophonk
+patches_3rdparty/Exquis MPE/Winds/Scottish.fxp	Scottish
+patches_3rdparty/Exquis MPE/Winds/Shakuhachi.fxp	Shakuhachi
+-	== MPE: Luna ==
+patches_3rdparty/Luna/MPE/Cinematic Glass.fxp	Cinematic Glass
+patches_3rdparty/Luna/MPE/Expressive Keys 1.fxp	Expressive Keys 1
+patches_3rdparty/Luna/MPE/Expressive Keys 2.fxp	Expressive Keys 2
+patches_3rdparty/Luna/MPE/Expressive Keys 3.fxp	Expressive Keys 3
+patches_3rdparty/Luna/MPE/FM Trumpet.fxp	FM Trumpet
+patches_3rdparty/Luna/MPE/FM Twang 1.fxp	FM Twang 1
+patches_3rdparty/Luna/MPE/FM Twang 2.fxp	FM Twang 2
+patches_3rdparty/Luna/MPE/Lap Harp.fxp	Lap Harp
+patches_3rdparty/Luna/MPE/Paraphonic Cutoff Warp.fxp	Paraphonic Cutoff Warp
+patches_3rdparty/Luna/MPE/Unstable Warp.fxp	Unstable Warp
+-	== New in factory ==
+patches_factory/FX/XG Stardust.fxp	XG Stardust
+patches_factory/Sequences/Ripping Sequence.fxp	Ripping Sequence

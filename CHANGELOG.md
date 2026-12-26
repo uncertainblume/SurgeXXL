@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.4.0
+Surge XT 1.4.1 and the MPC plugin SDK 1.2. Built and tested offline; not yet tried on an MPC.
+- **Engine and library: Surge XT 1.3.4 -> 1.4.1** (`third_party/surge`, `src/VENDORED.md`). 3563 patches (641 factory, 2922
+  third-party; was 3008) and 931 wavetables (918 tables and 13 scripts; was 761). New filters MULTI Fast SVF and MULTI
+  Xpander, new effect Floaty Delay. `tools/vendor_surge.sh` and `tools/surge-local.patch` now do the vendoring.
+- **Left out: Convolution** (new in Surge 1.4): its work comes in bursts, 1.4-2.3 ms in the worst 128-frame block on a desktop
+  computer against 0.3-1.1 ms without it, so an estimated 8-10 ms on an MPC whose block is 2.9 ms. Its impulse responses (42 MB)
+  are not shipped. 3 patches use it, none in an MPE folder. Spring Reverb stays out (31 patches, 6 of them Exquis MPE ones).
+  A slot of either type is off after a load.
+- **PRESET menu: 860 entries** (was 700), fixed in `tools/presets.lock`: 0-699 as before, then 11 Exquis folders (135 patches),
+  Luna's MPE patches (10) and two new factory patches. With them all 217 patches of Surge's MPE folders are in it.
+  `tools/presets.py` appends what a newer library adds.
+- **A patch from an MPE folder switches MPE on** when it is loaded, unless MPE's Param Lock is on. No patch switches it off.
+- **MPE by the SDK** (docs/mpe.md): `"supportsMPE"` in plugin.json, the MPC's MPE settings extension (`mpcMPESettings`,
+  effVendorSpecific `MPEs`, in `tools/wrap_chunk.py`), and the standard settings under their standard names: MPE Parameter Lock,
+  Zone, Channels, Perf Param Lock, Press On, Slide On; plus Slide Range (Surge 1.4's unipolar timbre). Surge itself plays the
+  Lower Zone only: the Upper Zone is mirrored, and channels outside the zone play without expression of their own. A
+  controller's MPE Configuration Message (RPN 6) is followed. A page for all of it (MPE SETUP on PATCH), laid out as Akai's.
+- **OPTIONS page** (from MOD): tempo sync, extended range, absolute, on / off and the mode (deform type, filter feedback type and
+  so on) of the control moved last, or stepped to with `<` `>`.
+- **Surge's FX presets (295) and LFO presets (128)** on FX and ENV / LFO.
+- **Scripted wavetables** (`.wtscript`, Surge 1.4) are worked out by Surge's own generator thread when chosen.
+- **PATCH page:** the browse list is ordered folder by folder (user, factory, third party), so `CAT` steps through the
+  folders; it was one alphabet over all of them. New: MPE Patches Only, Hold Notes On Load (Surge 1.4).
+- **Airwindows on the 64-bit MPCs:** the library's `long double` is 128 bits wide on AArch64 Linux and done in software. It is
+  now `double`, as `long double` is on Windows, on Apple silicon and on 32-bit ARM. 686 patches use an algorithm that had it.
+  Under qemu-aarch64 an 8-note chord of "Blade" (six such slots) went from 67.6 to 29.2 ms a block. All earlier 64-bit builds
+  had this.
+- **The MPC's echo:** MPC calls `setParameter` from inside `audioMasterAutomate` (mpc-vst-plugins' docs/NOTES.md, 2026-10-08), so
+  after a patch load nearly every value came back. Setting it again rounded tempo-synced times, exchanged a patch's own
+  wavetable for a library one and marked the patch as edited. Imitated offline: 412 of 3563 patches changed (124 lost their
+  wavetable, 300 had other values changed), and no project kept a patch by its file name. The wrapper (`tools/wrap_chunk.py`)
+  now drops the echo of its own report, sets only values the plugin does not have already, and takes the same position of a
+  long list sent twice as one. 0.3.6 has the same path; not confirmed on a device.
+- **Pads and a controller on the same track:** a pad's note on channel 1 brings no pressure, so (since 0.3.6) its velocity stands in,
+  as channel 1's pressure. That is MPE's global pressure, added to every note, and it stayed on after the pad, through patch
+  loads and PANIC. It now goes when the pad is let go and another channel plays, and with every "all notes off".
+- **Skin:** a tile and a Track Edit icon (`tools/browser_art.py`), text and touch sizes by the SDK's guide, the names of a
+  control's choices for the Q-Links and the data wheel (`replacementStrings`), two pages behind buttons (26 Q-Link tabs of
+  the 32 the MPC takes). The knob film strips declared one frame less than they hold, so the MPC (as Akai documents
+  it, and in Akai's previewer) drew the 130 px Pitch knob a pixel further off with every step; smaller knobs were right.
+- **"Bowed String"** (LinnStrument MPE): Surge 1.4.1 refuses its two sample tables, because they fill a table to the last frame
+  and leave no room for the silence it wants to add. They load without it, as in 1.3.4.
+- **State:** the open option list, the control on the OPTIONS page and the MPE settings are saved. A library patch is kept by
+  file name; the 30 files that Surge renamed or moved are found under their new names (`tools/patch_renames.tsv`). Projects of
+  0.2.0-0.3.6 load unchanged. A state saved by 0.4.0 reads in 0.3.6 only as far as 0.3.6 knows it.
+- **Parameters:** 39 appended (233 in all, 238 with the option lists), none moved or changed. The filter and FX type lists
+  keep their old length for old automation; the pages use new parameters with the whole lists. The PATCH, WAVETABLE and PRESET
+  parameters cover longer lists, so recorded automation of those three lands elsewhere.
+- **What sounds different** (3008 patches rendered through both engines): about 60, 38 of them with the Phaser. Surge also
+  ships new versions of 42 of the 63 LinnStrument patches and of 8 factory patches. An untouched library patch in a
+  project opens in its new version; an edited one is stored whole.
+- **Cost:** the same patches take 3 % more processor time than in 1.3.4 (671 patches, an 8-note chord, x86). The Exquis patches
+  take about twice as much as the LinnStrument ones. Scaled by 6 (seven patches a Live III has measured: 4.1 to 8.7), an 8-note
+  chord is over a block's time on 17 of the 135 Exquis patches and on 1 of the 63 LinnStrument ones; 4 notes on 2.
+- `engine_test`: the MPE settings, all 217 MPE patches played as a controller and as a pad plays them, the options of every
+  control, every FX and LFO preset, scripted wavetables, held notes across a load, the folder order, and a project saved by
+  the released 0.3.6 (`test/fixtures`). `--only` and `--part` run parts of it.
+- `test/echo_test.c` (new, in `run_tests.sh`): every PRESET entry loaded with and without the MPC's echo must save the same state.
+- 32-bit build: Surge 1.4 takes the compiler's `std::filesystem`, which Zig's 32-bit library builds without 64-bit file numbers, so
+  that no folder of a large drive could be read. It uses `ghc::filesystem` as 1.3.4 did (`tools/armv7-zig.cmake`).
+- The SDK's `host_sim` passes; with some random seeds it flags the Wavetable Folder / Picture of an oscillator without a
+  wavetable (a leftover table number that Surge does not save). Its `preview_ui.py` reports no warnings, its `validate.py` no
+  errors and two warnings (controls smaller than 48 px, of 25 sizes; more than 256 MB of content).
+
 ## 0.3.6
 Pads (notes with no pressure) on the MPE patches. Built and tested offline.
 - With MPE on, a note-on on a channel that has had no channel pressure since its last note-on or note-off starts at a pressure

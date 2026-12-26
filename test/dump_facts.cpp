@@ -35,7 +35,7 @@ int main(int argc,char**argv){
   for (int t=0;t<n_osc_types;t++){
     sc.osc[0].type.val.i=t;
     unsigned char buf[oscillator_buffer_size];
-    auto *o = spawn_osc(t, &s->storage, &sc.osc[0], nullptr, buf);
+    auto *o = spawn_osc(t, &s->storage, &sc.osc[0], nullptr, nullptr, buf);
     if (o){ o->init_ctrltypes(); o->init_default_values(); }
     printf("{\"type\":%d,\"name\":\"%s\",\"params\":[\n", t, osc_type_names[t]);
     for(int i=0;i<n_osc_params;i++) param(sc.osc[0].p[i], i==n_osc_params-1);

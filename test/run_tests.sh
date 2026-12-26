@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# SurgeXXL's offline tests (no device): the engine test and mpc-vst-plugins' host test, on x86 and, under qemu-arm,
-# as the Force build itself.
+# SurgeXXL's offline tests (no device): the engine test, mpc-vst-plugins' host test and the echo test, on x86 and, under
+# qemu, as the 32-bit and 64-bit builds themselves.
 #   test/run_tests.sh [arm|arm64|x86|all] [--patches all|N]      (default: arm, the Force binary under qemu)
 # x86 needs cmake, ninja and a host compiler; arm needs build.sh's toolchain (zig) plus qemu-user and an armhf glibc
 # (Debian/Ubuntu: apt install qemu-user libc6-armhf-cross). The stage (test/stage.sh) is a card with the plugin's data
@@ -33,35 +33,38 @@ crash_log() {
     echo "FAIL crash log ($tag): no signal line"; exit 1
   fi
 }
+# the whole plugin (wrapper and engine): vst_tests <build folder> <every Nth PRESET entry for echo_test> [qemu ...]
+vst_tests() {
+  local b=$1 n=$2 t; shift 2
+  for t in host_test echo_test; do cp --remove-destination "build/$b/$t" "$STAGE/Synths/plugin/${t}_$b"; done
+  (cd "$STAGE/Synths/plugin" && $NOHOME "$@" "./host_test_$b" && $NOHOME "$@" "./echo_test_$b" "$n")
+}
 if [ "$WHICH" = x86 ] || [ "$WHICH" = all ]; then
   cmake -S . -B build/x86 -G Ninja -DCMAKE_BUILD_TYPE=Release -DSXXL_TESTS=ON >/dev/null
-  ninja -C build/x86 engine_test host_test
+  ninja -C build/x86 engine_test host_test echo_test
   rm -rf "$STAGE/SurgeXXL"
   $NOHOME build/x86/engine_test "$STAGE" "${PATCHES[@]}" --fx
   grep -q "LOAD .*done in" "$STAGE/SurgeXXL/surgexxl.log" && echo "ok   the log has the loads"
   crash_log x86 $NOHOME build/x86/engine_test
-  cp build/x86/host_test "$STAGE/Synths/plugin/host_test"
-  (cd "$STAGE/Synths/plugin" && $NOHOME ./host_test)
+  vst_tests x86 1
 fi
 if [ "$WHICH" = arm64 ]; then   # the 64-bit MPCs' build (apt install qemu-user libc6-arm64-cross)
   cmake -S . -B build/arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$PWD/tools/aarch64-zig.cmake" \
     -DSXXL_TESTS=ON >/dev/null
-  ninja -C build/arm64 engine_test host_test
+  ninja -C build/arm64 engine_test host_test echo_test
   rm -rf "$STAGE/SurgeXXL"
   QEMU="qemu-aarch64 -cpu cortex-a55 -L /usr/aarch64-linux-gnu"
   $NOHOME $QEMU build/arm64/engine_test "$STAGE" "${PATCHES[@]}" --fx
   crash_log arm64 $NOHOME $QEMU build/arm64/engine_test
-  cp build/arm64/host_test "$STAGE/Synths/plugin/host_test_arm64"
-  (cd "$STAGE/Synths/plugin" && $NOHOME $QEMU ./host_test_arm64)
+  vst_tests arm64 12 $QEMU
 fi
 if [ "$WHICH" = arm ] || [ "$WHICH" = all ]; then
   cmake -S . -B build/arm -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$PWD/tools/armv7-zig.cmake" \
     -DSXXL_TESTS=ON >/dev/null
-  ninja -C build/arm engine_test host_test
+  ninja -C build/arm engine_test host_test echo_test
   rm -rf "$STAGE/SurgeXXL"
   QEMU="qemu-arm -cpu cortex-a15 -L /usr/arm-linux-gnueabihf"
   $NOHOME $QEMU build/arm/engine_test "$STAGE" "${PATCHES[@]}" --fx
   crash_log arm $NOHOME $QEMU build/arm/engine_test
-  cp build/arm/host_test "$STAGE/Synths/plugin/host_test_arm"
-  (cd "$STAGE/Synths/plugin" && $NOHOME $QEMU ./host_test_arm)
+  vst_tests arm 12 $QEMU
 fi

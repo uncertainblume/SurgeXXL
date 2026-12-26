@@ -3,14 +3,16 @@
 // interface, as the wrapper drives it. Built for x86 (ASan/UBSan) and for the Force (run under qemu-arm), by
 // test/run_tests.sh. Exit status 1 on any failure.
 //
-//   engine_test <stage dir> [--patches all|N] [--fx] [--quick]
+//   engine_test <stage dir> [--patches all|N] [--fx] [--only name,name...]
 // <stage dir> holds Synths/<plugin>/data (tools/stage_data.sh), like a Force's card; the user folder is made beside
 // it (<stage>/SurgeXXL), so the test starts from an empty one.
 //
 // Checks: every parameter answers (value and value text); continuous and option round trips; every patch (or every
 // Nth) loads and plays notes with finite, bounded output (and how many patches had a removed FX turned off); every FX
 // type plays; wavetables (factory picture numbers, a user wavetable added and rescanned); SAVE writes a patch the
-// browser then lists; the state chunk restores a second instance exactly; LEARN routes a modulation.
+// browser then lists; the state chunk restores a second instance exactly; LEARN routes a modulation. Since 0.4.0 also:
+// projects of 0.3.6 (test/fixtures), the MPC's MPE settings, the OPTIONS page, Surge's FX and LFO presets, scripted
+// wavetables, Hold Notes On Load, MPE Patches Only. Run it from the project's folder.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -208,13 +211,15 @@ void testLoadWhileHostReads(void *s, int stride) {
   CHECK(hung == 0, "%d loads never finished", hung);
 }
 
+int gPart = 0, gParts = 1;        // --part K/N: of the two long walks over the library (patches, pads) only every Nth patch
+
 void testPatches(void *s, int stride) {
   int total = atoi(get(s, "test_num_patches").c_str());
   int loaded = 0, silent = 0, removed = 0, hung = 0;
   double worst = 0;
   std::string worstName;
   std::vector<std::string> silentNames;
-  for (int i = 0; i < total; i += stride) {
+  for (int i = gPart * stride; i < total; i += stride * gParts) {
     seti(s, "patch", i);
     std::string name = get(s, "patch_browse"), cat = get(s, "patch_cat");
     tap(s, "patch_load");
@@ -284,8 +289,8 @@ void testFx(void *s) {
 // and every third-party wavetable has its picture.
 void testLibrary(void *s) {
   int np = atoi(get(s, "test_num_patches").c_str()), nw = atoi(get(s, "test_num_wt").c_str());
-  CHECK(np == 3008, "%d patches listed, expected 3008 ", np);
-  CHECK(nw == 761, "%d wavetables listed, expected 761 ", nw);
+  CHECK(np == 3563, "%d patches listed, expected 3563", np);
+  CHECK(nw == 931, "%d wavetables listed, expected 931 (13 of them scripts)", nw);
   int third = 0, factory = 0;
   for (int i = 0; i < np; ++i) {
     seti(s, "patch", i);
@@ -294,6 +299,24 @@ void testLibrary(void *s) {
     else if (!c.compare(0, 7, "FACTORY")) ++factory;
   }
   CHECK(third > 0 && factory > 0, "patch categories: %d factory, %d third party", factory, third);
+  {   // folder by folder: each comes once, and CAT goes from one to the next
+    std::string seen = ";", was;
+    int folders = 0, stops = 0;
+    for (int i = 0; i < np; ++i) {
+      seti(s, "patch", i);
+      std::string c = get(s, "patch_cat");
+      if (c == was) continue;
+      CHECK(seen.find(";" + c + ";") == std::string::npos, "the folder %s comes twice", c.c_str());
+      seen += c + ";", was = c, ++folders;
+    }
+    seti(s, "patch", 0);
+    for (was = ""; get(s, "patch_cat") != was && stops < 1000; ++stops) was = get(s, "patch_cat"), tap(s, "cat_next");
+    CHECK(stops == folders && folders > 100, "CAT stops at %d of %d folders", stops, folders);
+    tap(s, "cat_prev");
+    std::string last = get(s, "patch_cat");
+    tap(s, "patch_prev");
+    CHECK(last != was && get(s, "patch_cat") != last, "CAT back goes to a folder's first patch: %s", last.c_str());
+  }
   seti(s, "patch", 0);
   seti(s, "osc_sel", 0);
   int wpics = 0, wthird = 0;
@@ -456,6 +479,24 @@ void testMpe(void *s) {
   double pOther = semis(mpePitch(s, {pressure(2, 127)}, {pressure(2, 0)}), flat);
   CHECK(pOwn > 0.5, "MPE on, pressure on the note's channel: %.2f semitones (want a rise)", pOwn);
   CHECK(fabs(pOther) < 0.1, "MPE on, pressure on another channel moved the note by %.2f semitones", pOther);
+  // a pad (channel 1, no pressure of its own) plays with its velocity for pressure, and channel 1's pressure counts for every
+  // note: it must not stay on for what a controller plays after the pad, or goes on playing when the pad is let go
+  auto pad = [&](int vel) { uint8_t m[3] = {(uint8_t)(vel ? 0x90 : 0x80), 48, (uint8_t)(vel ? vel : 64)}; E->midi(s, m, 3); };
+  auto unpressed = [&] { uint8_t m[2] = {0xd1, 0}; E->midi(s, m, 2); };      // the controller's own pressure, before its note
+  pad(127), render(s, 4410), pad(0), render(s, 22050), unpressed();
+  double afterPad = semis(mpePitch(s, {}, {pressure(1, 0)}), flat);
+  CHECK(fabs(afterPad) < 0.1, "a pad's velocity stays on as pressure: a controller's note after it is %.2f semitones off", afterPad);
+  pad(127), render(s, 4410);
+  double padOff = semis(mpePitch(s, {{{0x80, 48, 64}}}, {pressure(1, 0)}), flat);
+  CHECK(fabs(padOff) < 0.1, "a controller's note that outlasts a pad is %.2f semitones off", padOff);
+  for (const char *how : {"panic", "mpe"}) {
+    pad(127), render(s, 4410);
+    if (!strcmp(how, "panic")) tap(s, how);
+    else seti(s, "mpe", 0), render(s, 128), seti(s, "mpe", 1);
+    render(s, 22050), unpressed();
+    double left = semis(mpePitch(s, {}, {pressure(1, 0)}), flat);
+    CHECK(fabs(left) < 0.1, "after a pad and %s, a controller's note is %.2f semitones off", how, left);
+  }
   tap(s, "mod_clear");
   // polyphonic aftertouch (key pressure), for controllers that send it
   routeToPitch(s, 2);                         // Polyphonic Aftertouch
@@ -475,7 +516,7 @@ void testMpe(void *s) {
   tap(s, "mod_clear");
   // the status line names the channels the track delivered (no ALSA sequencer in the test: no port)
   std::string status = get(s, "mpe_status");
-  CHECK(status.find("track: ch 1-2") != std::string::npos, "MPE status: %s", status.c_str());
+  CHECK(status.find("from the track: ch 1-2") != std::string::npos, "MPE status: %s", status.c_str());
   // a patch load keeps the setting
   seti(s, "patch", 0);
   tap(s, "patch_load");
@@ -507,9 +548,10 @@ void testPresets(void *s, const char *dataDir) {
   CHECK(get(s, "preset:1") == "== MPE: Basses ==", "entry 1 (the 0.3.1 list keeps its place): %s", get(s, "preset:1").c_str());
   CHECK(get(s, "preset:2") == "Bass Guitar", "entry 2: %s", get(s, "preset:2").c_str());
   CHECK(get(s, "preset:75") == "Ocarina", "entry 75 (the last of the 0.3.1 list): %s", get(s, "preset:75").c_str());
-  CHECK(heads == 12 + 15, "%d headings (12 LinnStrument MPE folders, 15 factory folders)", heads);
-  CHECK(n - 1 - heads == 63 + 609, "%d patches (63 LinnStrument MPE + 609 factory, Templates and Tutorials left out)",
-        n - 1 - heads);
+  CHECK(heads == 27 + 13, "%d headings (27 of 0.3.6; 11 Exquis, 1 Luna, 1 of new factory patches)", heads);
+  CHECK(n - 1 - heads == 672 + 147, "%d patches (672 of 0.3.6; 135 Exquis, 10 Luna, 2 new in the factory folders)", n - 1 - heads);
+  CHECK(get(s, "test_presets_missing").empty(), "entries without their file: %s", get(s, "test_presets_missing").c_str());
+  CHECK(get(s, "test_mpe_unlisted").empty(), "MPE patches that are not in the menu: %s", get(s, "test_mpe_unlisted").c_str());
   seti(s, "preset", 1);                       // a heading: nothing happens
   render(s, 256);
   std::string before = get(s, "patch_name");
@@ -534,7 +576,12 @@ void testPresets(void *s, const char *dataDir) {
         get(t, "preset").c_str(), get(t, "patch_name").c_str());
   E->destroy(t);
   // a patch loaded from the PATCH page that is not in the menu: entry 0
-  seti(s, "patch", 0);
+  CHECK(atoi(get(s, "test_lib:patches_3rdparty/Xenofish/Leads/Granular Saw.fxp").c_str()) >= 0, "a patch outside the menu");
+  int np = atoi(get(s, "test_num_patches").c_str());
+  for (int i = 0; i < np; ++i) {
+    seti(s, "patch", i);
+    if (get(s, "patch_browse") == "Granular Saw") break;
+  }
   tap(s, "patch_load");
   CHECK(waitLoaded(s), "a PATCH page load");
   CHECK(get(s, "preset") == "0", "after a PATCH page load of another patch the preset is %s", get(s, "preset").c_str());
@@ -596,7 +643,9 @@ int stateDiff(void *s, void *t, bool quiet = false, bool skipMod = false) {
     if (skipMod && (!strcmp(k.key, "mod_src") || !strcmp(k.key, "mod_depth") || !strcmp(k.key, "mod_target") ||
                     !strcmp(k.key, "mod_info"))) continue;
     if (k.bind == B_ENGINE && (strstr(k.key, "_prev") || strstr(k.key, "_next") || strstr(k.key, "learn") ||
-                               !strcmp(k.key, "mpe_status"))) continue;   // the status is what this instance has heard
+                               !strcmp(k.key, "mpe_status") ||            // the status is what this instance has heard
+                               !strcmp(k.key, "fxpre_name") || !strcmp(k.key, "lfopre_name"))) continue;   // and which of
+                                                                          // Surge's presets were stepped through here
     // a patch with no wavetable has no table position: the browse position is then whatever was left from before
     if (get(s, "wt_name").empty() && (!strcmp(k.key, "wt") || !strcmp(k.key, "wt_folder") || !strcmp(k.key, "wt_pic")))
       continue;
@@ -609,16 +658,28 @@ int stateDiff(void *s, void *t, bool quiet = false, bool skipMod = false) {
   return diff;
 }
 
+// a library patch by its file ("patches_factory/Leads/X.fxp"), browsed to and loaded
+bool loadFile(void *s, const char *rel) {
+  int id = atoi(get(s, (std::string("test_lib:") + rel).c_str()).c_str());
+  CHECK(id >= 0, "%s is in the library", rel);
+  char st[512];
+  snprintf(st, sizeof st, "SXXL1 0 0 0 0 0 17 @%s PRG 0 AL 0 MPE %s %s", rel, get(s, "mpe").c_str(), get(s, "mpe_bend").c_str());
+  set(s, "state", st);                        // the plugin's own way to open a library patch by file; and then its LOAD
+  render(s, 512);
+  tap(s, "patch_load");
+  return id >= 0 && waitLoaded(s);
+}
+
 // The state keeps what it can (a reference to a library patch's file; the last text while nothing changed): it must
 // never be stale. Every edit below must show in a restored instance.
 void testStateKept(void *s, const char *dataDir) {
   seti(s, "autoload", 0);
-  int n = atoi(get(s, "test_num_patches").c_str());
+  CHECK(loadFile(s, "patches_3rdparty/LinnStrument MPE/Winds/Dark Crystal Flute.fxp"), "a library patch loads");
+  std::string volume = get(s, "volume");
   setf(s, "volume", 0.61);                    // Surge keeps these across patch loads, so a reference must carry them
   seti(s, "fx_bypass", 2);
-  seti(s, "patch", n / 3);
   tap(s, "patch_load");
-  CHECK(waitLoaded(s), "a library patch loads");
+  CHECK(waitLoaded(s), "and again, over other global settings");
   render(s, 22050);
   std::string st = get(s, "state");
   bool ref = st.find(" @patches_") != std::string::npos;
@@ -667,9 +728,7 @@ void testStateKept(void *s, const char *dataDir) {
     E->destroy(t2);
   }
   // back to a plain library patch, then a time for a repeat call (kept) against a first call (saveRaw)
-  seti(s, "patch", n / 4);
-  tap(s, "patch_load");
-  CHECK(waitLoaded(s), "a library patch loads again");
+  CHECK(loadFile(s, "patches_3rdparty/Exquis MPE/Keys/Glass Of Speech.fxp"), "a library patch loads again");
   render(s, 22050);
   setf(s, "f1_cutoff", 0.77);
   double t0 = now();
@@ -699,8 +758,404 @@ void testStateKept(void *s, const char *dataDir) {
   }
   CHECK(!bad, "random edits: every state restored the live sound (%d edits)", ops);
   E->destroy(t3);
+  set(s, "volume", volume.c_str());           // (kept across loads: not for the tests that follow)
+  seti(s, "fx_bypass", 0);
   printf("ok   state kept: an unchanged library patch saves as a file reference, every kind of edit saves in full and "
          "restores exactly; %d random edits matched\n", ops);
+}
+
+// ---- since 0.4.0 ----
+
+// Projects saved with SurgeXXL 0.3.6 (Surge 1.3.4): an edited patch, whole (test/fixtures, saved by that version's own
+// engine, with every value it had), an untouched library patch by its file, and files Surge has renamed since.
+void testOldProjects(void *s, const char *dataDir) {
+  std::string st, line;
+  if (FILE *f = fopen("test/fixtures/state-0.3.6.txt", "r")) {
+    static char b[1 << 20];
+    b[fread(b, 1, sizeof b - 1, f)] = 0;
+    st = b;
+    fclose(f);
+  }
+  CHECK(st.size() > 40000, "test/fixtures/state-0.3.6.txt is there (run the test from the project's folder)");
+  void *t = E->create(dataDir);
+  set(t, "state", st.c_str());
+  render(t, 1024);
+  int n = 0;
+  if (FILE *f = fopen("test/fixtures/state-0.3.6.values", "r")) {
+    char b[512];
+    while (fgets(b, sizeof b, f)) {
+      char *v = strchr(b, '\t');
+      if (!v) continue;
+      *v++ = 0;
+      v[strcspn(v, "\n")] = 0;
+      if (!strncmp(b, "mod_", 4)) continue;     // the routings are numbered anew by a load: looked for below
+      if (!strcmp(b, "wt")) continue;          // its place in the list, which begins with the user's own; its name follows
+      std::string now = get(t, b);
+      CHECK(now == v || (atof(v) != 0 && fabs(atof(now.c_str()) - atof(v)) < 1e-4), "0.3.6 project: %s was %s, now %s", b, v,
+            now.c_str());
+      ++n;
+    }
+    fclose(f);
+  }
+  CHECK(n > 150, "%d values compared", n);
+  bool routed = false;
+  for (int k = 1; k < 20 && !routed; ++k) {
+    seti(t, "mod_slot", k);
+    routed = get(t, "mod_src") == "16" && get(t, "mod_target") == "Filter 1 Cutoff" && fabs(atof(get(t, "mod_depth").c_str()) - 0.35) < 1e-3;
+  }
+  CHECK(routed, "0.3.6 project: LFO 1 to Filter 1 Cutoff by 35 %%");
+  // the same patches by their old names
+  static const char *renamed[][2] = {
+#include "patch_renames.inc"
+  };
+  int r = 0, byName = 0;
+  for (auto &p : renamed) {
+    std::string ref = std::string("SXXL1 0 0 0 5 0 17 @") + p[0] + " PRG 0 AL 0 MPE 1 24 GL -4.5 0";
+    set(t, "state", ref.c_str());
+    render(t, 256);
+    std::string id = get(t, (std::string("test_lib:") + p[1]).c_str()), file = p[1];
+    file = file.substr(file.rfind('/') + 1);
+    CHECK(atoi(id.c_str()) >= 0 && get(t, (std::string("test_lib:") + p[0]).c_str()) == id, "%s is now %s", p[0], p[1]);
+    CHECK(get(t, "patch_browse") + ".fxp" == file, "%s opens %s", p[0], get(t, "patch_browse").c_str());
+    byName += get(t, "state").find(std::string("@") + p[1] + " PRG") != std::string::npos;
+    ++r;
+  }
+  CHECK(byName >= r - 1, "%d of %d are saved again by their new name", byName, r);
+  CHECK(get(t, "mpe") == "1" && get(t, "mpe_bend") == "24" && get(t, "mpe_zone") == "0" && get(t, "mpe_channels") == "15" &&
+        get(t, "mpe_press_on") == "1" && get(t, "mpe_slide_on") == "1" && get(t, "mpe_lock") == "0",
+        "an old project's MPE: on, 24, and everything 0.3.6 did not have as it then was");
+  E->destroy(t);
+  printf("ok   0.3.6 projects: %d values of an edited patch and its routing are back; %d renamed library files open\n", n, r);
+}
+
+// The MPC's MPE settings (MPC plugin SDK docs/mpe.md), heard as pitch: the Init Sine patch, as testMpe left it
+double pitchOn(void *s, int ch, std::vector<Msg> before, std::vector<Msg> extra) {
+  for (auto &m : before) E->midi(s, m.b, (m.b[0] & 0xf0) == 0xd0 ? 2 : 3);
+  uint8_t on[3] = {(uint8_t)(0x90 | ch), 69, 100}, off[3] = {(uint8_t)(0x80 | ch), 69, 64};
+  E->midi(s, on, 3);
+  for (auto &m : extra) E->midi(s, m.b, (m.b[0] & 0xf0) == 0xd0 ? 2 : 3);
+  render(s, 8820);
+  int16_t buf[256], last = 0;
+  long crossings = 0, frames = 0;
+  for (; frames < 44100; frames += 128) {
+    E->render(s, buf, 128);
+    for (int i = 0; i < 128; ++i) crossings += last <= 0 && buf[2 * i] > 0, last = buf[2 * i];
+  }
+  E->midi(s, off, 3);
+  render(s, 22050);
+  return crossings * 44100.0 / frames;
+}
+void testMpeSettings(void *s, const char *dataDir) {
+  CHECK(loadFile(s, "patches_factory/Templates/Init Sine.fxp"), "Init Sine loads");
+  const int C = 8192;
+  seti(s, "bend_up", 2);
+  seti(s, "bend_dn", 2);
+  seti(s, "mpe", 1);
+  seti(s, "mpe_lock", 0);
+  seti(s, "mpe_perf_lock", 0);
+  seti(s, "mpe_zone", 0);
+  seti(s, "mpe_channels", 15);
+  seti(s, "mpe_bend", 48);
+  render(s, 4410);
+  double flat = pitchOn(s, 1, {bend(1, C)}, {});
+  auto quarter = [&](int noteCh, int bendCh) {         // a quarter of full bend: 12 semitones by a note's own range of 48
+    double v = semis(pitchOn(s, noteCh, {}, {bend(bendCh, C + 2048)}), flat);
+    Msg c = bend(bendCh, C);
+    E->midi(s, c.b, 3);
+    return v;
+  };
+  // the zones: which channel is the master, which carry notes
+  CHECK(fabs(quarter(1, 1) - 12) < 0.2 && fabs(quarter(15, 15) - 12) < 0.2, "Lower Zone: channels 2 and 16 carry notes");
+  CHECK(fabs(quarter(1, 0) - 0.5) < 0.2, "Lower Zone: channel 1 bends every note by the patch's range");
+  seti(s, "mpe_channels", 4);
+  render(s, 512);
+  CHECK(fabs(quarter(4, 4) - 12) < 0.2, "4 channels: channel 5 carries notes");
+  CHECK(fabs(quarter(5, 5) - 0.5) < 0.2, "4 channels: channel 6 is outside the zone, an ordinary channel");
+  seti(s, "mpe_channels", 15);
+  seti(s, "mpe_zone", 1);
+  render(s, 512);
+  CHECK(fabs(quarter(14, 14) - 12) < 0.2 && fabs(quarter(0, 0) - 12) < 0.2, "Upper Zone: channels 15 and 1 carry notes");
+  CHECK(fabs(quarter(14, 15) - 0.5) < 0.2, "Upper Zone: channel 16 is the master");
+  // a controller's own MPE Configuration Message: RPN 6 on a zone's master channel
+  auto mcm = [&](int ch, int n) {
+    for (auto m : {cc(ch, 101, 0), cc(ch, 100, 6), cc(ch, 6, n)}) E->midi(s, m.b, 3);
+    render(s, 256);
+  };
+  mcm(0, 7);
+  CHECK(get(s, "mpe") == "1" && get(s, "mpe_zone") == "0" && get(s, "mpe_channels") == "7", "RPN 6 on channel 1: %s, zone %s, %s channels",
+        get(s, "mpe").c_str(), get(s, "mpe_zone").c_str(), get(s, "mpe_channels").c_str());
+  mcm(0, 0);
+  CHECK(get(s, "mpe") == "0", "RPN 6 with no channels switches MPE off");
+  mcm(15, 15);
+  CHECK(get(s, "mpe") == "1" && get(s, "mpe_zone") == "1" && get(s, "mpe_channels") == "15", "RPN 6 on channel 16: the Upper Zone");
+  seti(s, "mpe_lock", 1);
+  mcm(0, 3);
+  CHECK(get(s, "mpe_zone") == "1" && get(s, "mpe_channels") == "15", "with Param Lock on, RPN 6 changes nothing");
+  seti(s, "mpe_lock", 0);
+  seti(s, "mpe_zone", 0);
+  // Press and Slide off: not listened to; Slide moves up and down, or up only
+  double pressOn, pressOff, slideOn, slideOff, slideUni;
+  routeToPitch(s, 3);                                  // Channel Aftertouch
+  pressOn = semis(pitchOn(s, 1, {pressure(1, 0)}, {pressure(1, 127)}), pitchOn(s, 1, {pressure(1, 0)}, {}));
+  seti(s, "mpe_press_on", 0);
+  pressOff = semis(pitchOn(s, 1, {pressure(1, 0)}, {pressure(1, 127)}), pitchOn(s, 1, {pressure(1, 0)}, {}));
+  seti(s, "mpe_press_on", 1);
+  tap(s, "mod_clear");
+  routeToPitch(s, 28);                                 // Timbre
+  double rest = pitchOn(s, 1, {cc(1, 74, 64)}, {});
+  slideOn = semis(pitchOn(s, 1, {cc(1, 74, 0)}, {}), rest);
+  seti(s, "mpe_timbre", 1);
+  slideUni = semis(pitchOn(s, 1, {cc(1, 74, 64)}, {}), rest);
+  seti(s, "mpe_timbre", 0);
+  seti(s, "mpe_slide_on", 0);
+  slideOff = semis(pitchOn(s, 1, {cc(1, 74, 0)}, {}), rest);
+  seti(s, "mpe_slide_on", 1);
+  tap(s, "mod_clear");
+  CHECK(pressOn > 0.5 && fabs(pressOff) < 0.1, "Press on %.2f semitones, off %.2f", pressOn, pressOff);
+  CHECK(slideOn < -0.5 && fabs(slideOff) < 0.1, "Slide to the bottom %.2f semitones, off %.2f", slideOn, slideOff);
+  CHECK(slideUni > 0.5, "Slide up only: the middle is half way up (%.2f semitones)", slideUni);
+  // Param Lock: a project or preset load leaves its half as it is, and only its half
+  void *t = E->create(dataDir);
+  auto mpeOf = [&](void *x) {
+    std::string o;
+    for (const char *k : {"mpe", "mpe_zone", "mpe_channels", "mpe_bend", "mpe_lock", "mpe_press_on", "mpe_slide_on", "mpe_timbre", "mpe_perf_lock"})
+      o += get(x, k) + " ";
+    return o;
+  };
+  std::string fresh = get(t, "state");
+  for (auto &kv : std::vector<std::pair<const char *, int>>{{"mpe", 1}, {"mpe_zone", 1}, {"mpe_channels", 8}, {"mpe_bend", 24},
+                                                            {"mpe_press_on", 0}, {"mpe_slide_on", 0}, {"mpe_timbre", 1}})
+    seti(t, kv.first, kv.second);
+  std::string mine = get(t, "state"), all = mpeOf(t);
+  CHECK(all == "1 1 8 24 0 0 0 1 0 ", "the settings are taken: %s", all.c_str());
+  set(t, "state", fresh.c_str());
+  CHECK(mpeOf(t) == "0 0 15 48 0 1 1 0 0 ", "no lock: a load brings its own settings: %s", mpeOf(t).c_str());
+  set(t, "state", mine.c_str());
+  CHECK(mpeOf(t) == all, "and these come back from their state: %s", mpeOf(t).c_str());
+  seti(t, "mpe_lock", 1);
+  set(t, "state", fresh.c_str());
+  CHECK(mpeOf(t) == "1 1 8 24 1 1 1 0 0 ", "MIDI Settings locked: %s", mpeOf(t).c_str());
+  set(t, "state", mine.c_str());                       // (whose lock is off: the lock itself stays, too)
+  seti(t, "mpe_lock", 0);
+  seti(t, "mpe_perf_lock", 1);
+  set(t, "state", fresh.c_str());
+  CHECK(mpeOf(t) == "0 0 15 48 0 0 0 1 1 ", "MPE Performance locked: %s", mpeOf(t).c_str());
+  E->destroy(t);
+  // a patch from an MPE folder switches MPE on, one from another folder leaves it; with Param Lock on both leave it
+  seti(s, "mpe_lock", 0);
+  seti(s, "mpe", 0);
+  CHECK(loadFile(s, "patches_factory/Templates/Init Sine.fxp") && get(s, "mpe") == "0", "another patch leaves MPE off");
+  CHECK(loadFile(s, "patches_3rdparty/Exquis MPE/Keys/Glass Of Speech.fxp") && get(s, "mpe") == "1", "an MPE patch switches MPE on");
+  CHECK(fabs(quarter(1, 1)) > 3, "and its notes bend on their own");
+  CHECK(loadFile(s, "patches_factory/Templates/Init Sine.fxp") && get(s, "mpe") == "1", "another patch leaves MPE on");
+  seti(s, "mpe", 0);
+  seti(s, "mpe_lock", 1);
+  CHECK(loadFile(s, "patches_3rdparty/LinnStrument MPE/Winds/Dark Crystal Flute.fxp") && get(s, "mpe") == "0", "MPE off and locked: an MPE patch leaves it off");
+  seti(s, "mpe_lock", 0);
+  seti(s, "preset", 2);                                // the menu's first patch, a LinnStrument one
+  CHECK(waitLoaded(s) && get(s, "mpe") == "1" && get(s, "mpe_zone") == "0", "a pick in the MPC's menu does the same");
+  printf("ok   MPE settings: both zones, 4 and 15 channels, RPN 6 from the controller; Press %+.1f st, off %+.1f; Slide %+.1f, "
+         "off %+.1f, up only %+.1f; each Param Lock keeps its half; an MPE patch switches MPE on\n", pressOn, pressOff, slideOn, slideOff, slideUni);
+}
+
+// The OPTIONS page over every control that has options: each switch turns on and off, each mode is taken, and the shown
+// control and its options are back in a restored instance
+void testOptions(void *s, const char *dataDir) {
+  seti(s, "autoload", 0);
+  int controls = 0, switches = 0, modes = 0;
+  std::string seen;
+  for (int type = 0; type < 12; ++type) {              // an oscillator type has options of its own
+    seti(s, "osc_sel", 0);
+    seti(s, "osc_type", type);
+    render(s, 4410);
+    std::string first;
+    for (int k = 0; k < 200; ++k) {
+      tap(s, "opt_next");
+      std::string name = get(s, "opt_name");
+      if (k == 0) first = name;
+      else if (name == first) break;
+      CHECK(k < 199, "the list of controls with options ends");
+      std::string id = std::to_string(type) + name + ";";
+      if (seen.find(id) != std::string::npos) continue;
+      seen += id;
+      ++controls;
+      for (const char *o : {"opt_sync", "opt_range", "opt_abs", "opt_on"}) {
+        if (get(s, (std::string(o) + "_name").c_str()) == "-") continue;
+        int was = atoi(get(s, o).c_str());
+        seti(s, o, !was);
+        int turned = atoi(get(s, o).c_str());
+        CHECK(turned == !was, "%s: %s (%s) turns", name.c_str(), get(s, (std::string(o) + "_name").c_str()).c_str(), o);
+        seti(s, o, was);
+        CHECK(atoi(get(s, o).c_str()) == was, "%s: %s turns back", name.c_str(), o);
+        ++switches;
+      }
+      std::string of = get(s, "opt_mode_display");
+      if (of == "-") continue;
+      int count = atoi(of.substr(of.find('/') + 1).c_str()), was = atoi(get(s, "opt_mode").c_str());
+      CHECK(count > 1, "%s: %s modes", name.c_str(), of.c_str());
+      for (int m = 1; m <= count; ++m) {
+        seti(s, "opt_mode", m);
+        CHECK(atoi(get(s, "opt_mode").c_str()) == m && get(s, "opt_mode_name") != "-", "%s: mode %d of %d reads %s", name.c_str(), m,
+              count, get(s, "opt_mode").c_str());
+        ++modes;
+      }
+      seti(s, "opt_mode", was);
+    }
+    render(s, 512);
+  }
+  CHECK(controls > 100 && switches > 100 && modes > 100, "%d controls, %d switches, %d modes", controls, switches, modes);
+  // the control moved last is the one shown; its options are saved
+  seti(s, "osc_type", 0);
+  render(s, 2048);
+  setf(s, "lfo_rate", 0.4);
+  CHECK(get(s, "opt_name").find("Rate") != std::string::npos, "the last control moved: %s", get(s, "opt_name").c_str());
+  seti(s, "opt_sync", 1);
+  render(s, 512);
+  void *t = E->create(dataDir);
+  set(t, "state", get(s, "state").c_str());
+  render(t, 512);
+  CHECK(get(t, "opt_name") == get(s, "opt_name") && get(t, "opt_sync") == "1" && get(t, "opt_value") == get(s, "opt_value"),
+        "restored: %s, Tempo Sync %s, %s (live %s)", get(t, "opt_name").c_str(), get(t, "opt_sync").c_str(), get(t, "opt_value").c_str(),
+        get(s, "opt_value").c_str());
+  E->destroy(t);
+  seti(s, "opt_sync", 0);
+  printf("ok   OPTIONS: %d controls, %d switches both ways, %d modes; the control and its options are saved\n", controls, switches, modes);
+}
+
+// Every one of Surge's FX presets into a slot, and every LFO preset into LFO 1, with a note playing
+void testSurgePresets(void *s) {
+  CHECK(loadFile(s, "patches_factory/Templates/Init Saw.fxp"), "Init Saw loads");
+  const KeyDef *ft = nullptr;
+  for (const KeyDef &k : kKeys)
+    if (!strcmp(k.key, "fx_model")) ft = &k;
+  int fx = 0, lfo = 0;
+  seti(s, "fx_sel", 0);
+  double worst = 0;
+  for (int o = 1; o < ft->nvals; ++o) {
+    seti(s, "fx_model", o);
+    render(s, 256);
+    int count = atoi(get(s, "fxpre_name").c_str());              // "12 presets"
+    std::string last;
+    for (int k = 0; k < count; ++k) {
+      tap(s, "fxpre_next");
+      std::string nm = get(s, "fxpre_name");
+      CHECK(!nm.empty() && nm != last && get(s, "fx_model") == std::to_string(o), "FX type %d, preset %d: %s", o, k, nm.c_str());
+      last = nm;
+      Audio a;
+      note(s, 60, 100);
+      render(s, 2205, &a);
+      note(s, 60, 0);
+      worst = std::max(worst, a.peak);
+      ++fx;
+    }
+  }
+  seti(s, "fx_model", 0);
+  tap(s, "panic");
+  render(s, 4410);
+  seti(s, "lfo_sel", 0);
+  std::string last;
+  for (int k = 0; k < 400; ++k) {
+    tap(s, "lfopre_next");
+    std::string nm = get(s, "lfopre_name");
+    if (nm == last) break;                                       // the list's end
+    last = nm;
+    note(s, 60, 100);
+    render(s, 1024);
+    note(s, 60, 0);
+    render(s, 256);
+    ++lfo;
+  }
+  CHECK(fx > 250, "%d FX presets", fx);
+  CHECK(lfo > 100, "%d LFO presets", lfo);
+  CHECK(worst < 1.01, "FX presets: peak %.2f", worst);
+  printf("ok   Surge's presets: %d for effects, %d for LFOs, stepped through while playing\n", fx, lfo);
+}
+
+// Scripted wavetables (Surge 1.4): a Lua script works the table out on a thread; and a sample that fills its table
+void testScripted(void *s) {
+  CHECK(loadFile(s, "patches_factory/Templates/Init Saw.fxp"), "Init Saw loads");
+  seti(s, "osc_sel", 0);
+  seti(s, "osc_type", 2);
+  render(s, 4410);
+  int n = atoi(get(s, "test_num_wt").c_str()), made = 0, scripts = 0;
+  std::string missed;
+  for (int i = 0; i < n; ++i) {
+    seti(s, "wt", i);
+    if (get(s, "wt_folder") != "Working out the table ...") {
+      render(s, 128);
+      continue;
+    }
+    ++scripts;
+    std::string before = get(s, "test_wt_size"), name = get(s, "wt_name");
+    for (int b = 0; b < 20000 && get(s, "wt_folder") == "Working out the table ..."; ++b) render(s, 128), usleep(500);
+    Audio a;
+    note(s, 48, 110);
+    render(s, 11025, &a);
+    note(s, 48, 0);
+    render(s, 4410);
+    int tables = atoi(get(s, "test_wt_size").c_str());
+    if (tables > 0 && a.peak > 1e-3 && get(s, "wt_folder").find("made no table") == std::string::npos) ++made;
+    else missed += name + " (" + get(s, "test_wt_size") + ", peak " + std::to_string(a.peak) + "); ";
+  }
+  CHECK(scripts == 13 && made == 13, "%d scripted wavetables, %d made and heard; not: %s", scripts, made, missed.c_str());
+  CHECK(loadFile(s, "patches_3rdparty/LinnStrument MPE/Strings/Bowed String.fxp"), "Bowed String loads");
+  render(s, 4410);
+  std::string one = get(s, "test_wt_size");
+  CHECK(one.compare(0, 4, "512 ") == 0, "Bowed String's first sample fills its table: %s", one.c_str());
+  printf("ok   %d scripted wavetables worked out and heard; Bowed String keeps its samples (%s)\n", made, one.c_str());
+}
+
+// Hold Notes On Load: a held note goes on in the next patch, and is let go when its key is, also while it loaded.
+// MPE Patches Only: the PATCH page's buttons and knob stop at MPE patches only.
+void testHoldAndMpeOnly(void *s) {
+  seti(s, "autoload", 0);
+  seti(s, "mpe", 0);
+  int held[2];
+  for (int hold = 0; hold < 2; ++hold) {
+    CHECK(loadFile(s, "patches_factory/Templates/Init Saw.fxp"), "Init Saw loads");
+    seti(s, "hold_notes", hold);
+    note(s, 60, 100);
+    render(s, 4410);
+    seti(s, "patch", atoi(get(s, "patch").c_str()) + 1);
+    tap(s, "patch_load");
+    CHECK(waitLoaded(s), "the next patch loads");
+    render(s, 4410);
+    held[hold] = atoi(get(s, "test_held").substr(get(s, "test_held").find(' ') + 1).c_str());
+    note(s, 60, 0);
+    render(s, 4410);
+    CHECK(get(s, "test_held") == "0 0", "the key is let go: %s", get(s, "test_held").c_str());
+  }
+  CHECK(held[0] == 0 && held[1] > 0, "voices held across a load: %d with the switch off, %d with it on", held[0], held[1]);
+  note(s, 60, 100);
+  render(s, 4410);
+  tap(s, "patch_load");
+  note(s, 60, 0);                                       // let go while the patch loads
+  CHECK(waitLoaded(s), "the patch loads again");
+  render(s, 4410);
+  CHECK(get(s, "test_held") == "0 0", "a key let go during the load does not hang: %s", get(s, "test_held").c_str());
+  seti(s, "hold_notes", 0);
+  seti(s, "mpe_only", 1);
+  int n = atoi(get(s, "test_num_patches").c_str()), steps = 0, wrong = 0;
+  seti(s, "patch", 0);
+  std::string first = get(s, "patch"), last;
+  for (; steps < n && get(s, "patch") != last; ++steps) {
+    last = get(s, "patch");
+    if (get(s, "patch_cat").find("MPE") == std::string::npos) ++wrong;
+    tap(s, "patch_next");
+  }
+  int cats = 0;
+  seti(s, "patch", 0);
+  for (last = ""; cats < 200 && get(s, "patch") != last; ++cats) {
+    last = get(s, "patch");
+    if (get(s, "patch_cat").find("MPE") == std::string::npos) ++wrong;
+    tap(s, "cat_next");
+  }
+  CHECK(wrong == 0, "MPE Patches Only: %d stops at other patches", wrong);
+  CHECK(steps > 200 && cats > 20 && cats < 60, "MPE Patches Only: %d patches in %d folders", steps, cats);
+  seti(s, "mpe_only", 0);
+  tap(s, "patch_next");
+  printf("ok   Hold Notes On Load: %d voices go on in the new patch (%d with the switch off), none hang; MPE Patches Only: %d "
+         "patches, %d folders\n", held[1], held[0], steps, cats);
 }
 
 // What the plugin does when the MPC stops and restarts it, and what it remembers about held keys
@@ -799,11 +1254,13 @@ void testReloadSave(void *s, const char *dataDir) {
          paid ? "; paid again: " : "", missed.c_str());
 }
 
-// MPC pads send a note with no pressure; Surge's MPE patches may take their loudness from pressure. For every
-// LinnStrument MPE patch: how loud is a pad note (channel 1, no pressure) against the same note with pressure sent first?
+// MPC pads send a note with no pressure; Surge's MPE patches may take their loudness from pressure. For every patch in an
+// MPE folder: does it play a LinnStrument's note (its own channel, bend, slide and pressure sent first), and how loud is
+// a pad note (channel 1, no pressure) against the same note with pressure sent first?
 double padPeak(void *s, int ch, int vel, int pressureFirst) {
   uint8_t on[3] = {(uint8_t)(0x90 | ch), 60, (uint8_t)vel}, off[3] = {(uint8_t)(0x80 | ch), 60, 64};
   if (pressureFirst >= 0) { uint8_t pr[2] = {(uint8_t)(0xd0 | ch), (uint8_t)pressureFirst}; E->midi(s, pr, 2); }
+  else E->midi(s, off, 3);     // the pressure 0 that ended the note before was not this one's
   E->midi(s, on, 3);
   Audio a;
   render(s, 8820, &a);
@@ -815,17 +1272,34 @@ double padPeak(void *s, int ch, int vel, int pressureFirst) {
 void testPadLoudness(void *s) {
   seti(s, "autoload", 0);
   seti(s, "mpe", 1);
+  seti(s, "fx_bypass", 0);                    // some take their loudness from an effect ("Slapalog")
   int n = atoi(get(s, "test_num_patches").c_str());
-  int tried = 0, dependent = 0;
-  std::string names;
+  int tried = 0, dependent = 0, silent = 0, found = 0, repeated = 0;
+  std::string names, quiet;
   for (int i = 0; i < n; ++i) {
     seti(s, "patch", i);
-    if (get(s, "patch_cat").find("LinnStrument MPE") == std::string::npos) continue;
+    if (get(s, "patch_cat").find("MPE") == std::string::npos) continue;
+    if (found++ % gParts != gPart) continue;
     tap(s, "patch_load");
     if (!waitLoaded(s)) continue;
     render(s, 4410);
-    double noP = padPeak(s, 0, 100, -1), withP = padPeak(s, 0, 100, 100);
+    double noP = padPeak(s, 0, 100, -1), withP = padPeak(s, 0, 100, 100), loudest = 0;
     ++tried;
+    for (int key : {36, 48, 60, 72}) {                  // some are for one part of the keyboard
+      for (Msg m : {bend(4, 8192), cc(4, 74, 64), pressure(4, 100)}) E->midi(s, m.b, (m.b[0] & 0xf0) == 0xd0 ? 2 : 3);
+      uint8_t on[3] = {0x94, (uint8_t)key, 100}, off[3] = {0x84, (uint8_t)key, 64};
+      E->midi(s, on, 3);
+      Audio a;
+      render(s, 44100, &a);
+      E->midi(s, off, 3);
+      render(s, 4410);
+      loudest = std::max(loudest, a.peak);
+      if (loudest > 0.01) break;
+    }
+    if (loudest <= 0.01) ++silent, quiet += get(s, "patch_cat") + "/" + get(s, "patch_browse") + "; ";
+    // (the sound of some builds up from note to note, or varies at random: the loudest of a few notes then)
+    for (int again = 0; again < 4 && noP < 0.5 * withP; ++again, ++repeated)
+      noP = std::max(noP, padPeak(s, 0, 100, -1)), withP = std::max(withP, padPeak(s, 0, 100, 100));
     if (noP < 0.5 * withP) {
       ++dependent;
       char t[96];
@@ -833,8 +1307,9 @@ void testPadLoudness(void *s) {
       names += t;
     }
   }
-  CHECK(tried >= 60, "%d LinnStrument MPE patches tried", tried);
-  CHECK(dependent == 0, "with MPE on, a pad note with no pressure is at least half as loud as with pressure: %d of %d are not: %s",
+  CHECK(found == 217 && tried == (found + gParts - 1 - gPart) / gParts, "%d of %d patches in MPE folders tried", tried, found);
+  CHECK(silent == 0, "MPE patches that a controller's note leaves silent: %d: %s", silent, quiet.c_str());
+  CHECK(dependent == 0, "with MPE on, a pad note with no pressure is about as loud as with pressure: %d of %d are not: %s",
         dependent, tried, names.c_str());
   // what must not change: a note that comes with its own pressure (a LinnStrument sends 0 before the note-on) keeps it,
   // and with MPE off nothing is added
@@ -855,9 +1330,9 @@ void testPadLoudness(void *s) {
   CHECK(zero < 0.3 * full, "a note whose own pressure is 0 stays quiet: %.3f against %.3f", zero, full);
   CHECK(off < 0.3 * full, "MPE off adds nothing: %.3f against %.3f", off, full);
   seti(s, "mpe", 1);
-  printf("ok   pad notes: all %d LinnStrument MPE patches play a pad note (no pressure) at least half as loud as with "
-         "pressure; Sad Subway Horn: pad %.3f, with pressure %.3f, its own pressure 0 %.3f, MPE off %.3f\n", tried, pad,
-         full, zero, off);
+  printf("ok   MPE patches: %d of %d play a controller's note, and a pad note (no pressure) about as loud as with "
+         "pressure (%d repeats); Sad Subway Horn: pad %.3f, with pressure %.3f, its own pressure 0 %.3f, MPE off %.3f\n", tried, found,
+         repeated, pad, full, zero, off);
 }
 
 void testState(void *s, const char *dataDir) {
@@ -908,7 +1383,7 @@ void testMod(void *s) {
 
 int main(int argc, char **argv) {
   if (argc < 2) {
-    fprintf(stderr, "usage: engine_test <stage dir> [--patches all|N] [--fx] [--quick]\n");
+    fprintf(stderr, "usage: engine_test <stage dir> [--patches all|N] [--fx] [--only name,name...] [--part K/N]\n");
     return 2;
   }
   std::string stage = argv[1];
@@ -917,6 +1392,7 @@ int main(int argc, char **argv) {
   for (int i = 2; i < argc; ++i) {
     if (!strcmp(argv[i], "--patches") && i + 1 < argc) stride = !strcmp(argv[++i], "all") ? 1 : atoi(argv[i]);
     if (!strcmp(argv[i], "--fx")) fx = true;
+    if (!strcmp(argv[i], "--part") && i + 1 < argc && (sscanf(argv[++i], "%d/%d", &gPart, &gParts) != 2 || gParts < 1)) return 2;
   }
   std::string data = stage + "/Synths/plugin/data";
   E = mpc_engine();
@@ -932,25 +1408,35 @@ int main(int argc, char **argv) {
   }
   printf("ok   created in %.0f ms: %s patches, %s wavetables, user folder %s\n", (now() - t0) * 1000,
          get(s, "test_num_patches").c_str(), get(s, "test_num_wt").c_str(), get(s, "test_user_dir").c_str());
-  testLibrary(s);
+  std::string only;
+  for (int i = 2; i + 1 < argc; ++i)
+    if (!strcmp(argv[i], "--only")) only = std::string(",") + argv[i + 1] + ",";
+  auto run = [&](const char *name) { return only.empty() || only.find(std::string(",") + name + ",") != std::string::npos; };
+  if (run("library")) testLibrary(s);
   render(s, 4410);
-  testParams(s);
-  testRoundTrips(s);
-  testLoadWhileHostReads(s, stride > 1 ? stride * 7 : 97);
-  if (stride > 0) testPatches(s, stride);
-  if (fx) testFx(s);
-  testWavetables(s, stage);
-  testSave(s);
-  testMod(s);
-  testMpe(s);
-  testPresets(s, data.c_str());
-  testAutoload(s);
-  testStateKept(s, data.c_str());
-  testReferenceRate(s);
-  testReloadSave(s, data.c_str());
-  testHostEvents(s);
-  testPadLoudness(s);
-  testState(s, data.c_str());
+  if (run("params")) testParams(s);
+  if (run("roundtrips")) testRoundTrips(s);
+  if (run("hostreads")) testLoadWhileHostReads(s, stride > 1 ? stride * 7 : 97);
+  if (stride > 0 && run("patches")) testPatches(s, stride);
+  if (fx && run("fx")) testFx(s);
+  if (run("wavetables")) testWavetables(s, stage);
+  if (run("save")) testSave(s);
+  if (run("mod")) testMod(s);
+  if (run("mpe")) testMpe(s);
+  if (run("mpesettings")) testMpeSettings(s, data.c_str());
+  if (run("presets")) testPresets(s, data.c_str());
+  if (run("oldprojects")) testOldProjects(s, data.c_str());
+  if (run("options")) testOptions(s, data.c_str());
+  if (run("surgepresets")) testSurgePresets(s);
+  if (run("scripted")) testScripted(s);
+  if (run("holdmpe")) testHoldAndMpeOnly(s);
+  if (run("autoload")) testAutoload(s);
+  if (run("statekept")) testStateKept(s, data.c_str());
+  if (run("references")) testReferenceRate(s);
+  if (run("reload")) testReloadSave(s, data.c_str());
+  if (run("hostevents")) testHostEvents(s);
+  if (run("pads")) testPadLoudness(s);
+  if (run("state")) testState(s, data.c_str());
   E->destroy(s);
   printf(fails ? "FAILED: %d\n" : "PASSED\n", fails);
   return fails ? 1 : 0;

@@ -17,15 +17,26 @@ in Surge XT. Binding patterns (src/engine.cpp, resolve()):
 """
 import json
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import presets  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 FACTS = json.load(open(os.path.join(ROOT, "tools", "surge_facts.json")))
 SURGE = {p["storage"]: p for p in FACTS["scene"] + FACTS["global"] if "storage" in p}
 
-# FX types SurgeXXL leaves out: Spring Reverb (Surge's own CMake flags it as not working in 32-bit Linux builds). A
-# patch that uses it loads with that slot off. Surge's own type numbers (fx_type_names in SurgeStorage.h).
-REMOVED_FX = {"Spring Reverb": 27}
+# FX types SurgeXXL leaves out: Spring Reverb (Surge's own CMake flags it as not working in 32-bit Linux builds) and
+# Convolution (new in Surge 1.4: its long blocks of work would cut the audio on an MPC, see src/VENDORED.md). A patch
+# that uses one loads with that slot off. Surge's own type numbers (fx_type_names in SurgeStorage.h).
+REMOVED_FX = {"Spring Reverb": 27, "Convolution": 31}
 FX_TYPES = [(i, t["name"]) for i, t in enumerate(FACTS["fx_types"]) if i not in REMOVED_FX.values()]
+
+# Option lists that have shipped keep their options: Surge 1.4 has more filter and FX types than the lists of 0.1.0, so
+# those keep Surge 1.3.4's types (old automation means what it meant) and 0.4.0 added a second parameter with the whole
+# list, which is the one on the pages. When Surge adds types again, do the same: freeze the present list, append a new one.
+FILTER_TYPES_0_1 = 34            # Surge 1.3.4: values 0..33
+FX_TYPES_0_1 = 30                # Surge 1.3.4: values 0..29
 FX_SLOT_NAMES = ["A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4", "S1", "S2", "S3", "S4", "G1", "G2", "G3", "G4"]
 LFO_NAMES = ["LFO 1", "LFO 2", "LFO 3", "S-LFO 1", "S-LFO 2", "S-LFO 3"]
 MIX_CHANNELS = [("o1", "Osc 1"), ("o2", "Osc 2"), ("o3", "Osc 3"), ("r12", "Ring 1x2"), ("r23", "Ring 2x3"),
@@ -52,16 +63,21 @@ MAX_PATCHES = None
 MAX_WT = None
 
 
-def wt_pictures():
-    """the factory and third-party wavetables that get a picture (tools/wt_art.py draws them in this order)"""
+def wavetables(exts=(".wt", ".wav", ".wtscript")):
+    """every factory and third-party wavetable Surge lists: tables, and (Surge 1.4) scripts that make one"""
     data = os.path.join(ROOT, "third_party", "surge", "resources", "data")
     out = []
     for top in ("wavetables", "wavetables_3rdparty"):
         for d, _, files in os.walk(os.path.join(data, top)):
             for f in files:
-                if f.lower().endswith((".wt", ".wav")):
+                if f.lower().endswith(exts):
                     out.append(os.path.relpath(os.path.join(d, f), data).replace(os.sep, "/"))
     return sorted(out, key=lambda s: s.lower())
+
+
+def wt_pictures():
+    """the wavetables that get a picture (tools/wt_art.py draws them in this order)"""
+    return wavetables((".wt", ".wav"))
 
 
 def surge(storage):
@@ -149,7 +165,7 @@ P += [
     cont("osc_pitch", "Osc Pitch", "%s_osc%o_pitch"),
     onoff("osc_keytrack", "Osc Keytrack", "%s_osc%o_keytrack"),
     onoff("osc_retrig", "Osc Retrigger", "%s_osc%o_retrigger"),
-    eng_num("wt", "Wavetable", 0, len(wt_pictures()) - 1, 0, display="int", nudge_pct=10, poll=False),
+    eng_num("wt", "Wavetable", 0, len(wavetables()) - 1, 0, display="int", nudge_pct=10, poll=False),
     trigger("wt_prev", "Wavetable Prev"), trigger("wt_next", "Wavetable Next"),
     trigger("wt_cat_prev", "WT Folder Prev"), trigger("wt_cat_next", "WT Folder Next"),
     trigger("wt_rescan", "WT Rescan"),
@@ -175,8 +191,10 @@ P += [
 P += [opt("fb_config", "Filter Config", "%s_fb_config")]
 for n in (1, 2):
     P += [
-        opt("f%d_type" % n, "Filter %d Type" % n, "%%s_filter%d_type" % n),
-        intrange("f%d_subtype" % n, "Filter %d Subtype" % n, "%%s_filter%d_subtype" % n, 0, 7),
+        # the 0.1.0 lists; the pages use f1_model / f1_sub (0.4.0, below)
+        opt("f%d_type" % n, "Filter %d Type (old)" % n, "%%s_filter%d_type" % n,
+            values=list(range(FILTER_TYPES_0_1))),
+        intrange("f%d_subtype" % n, "Filter %d Subtype (old)" % n, "%%s_filter%d_subtype" % n, 0, 7),
         cont("f%d_cutoff" % n, "Filter %d Cutoff" % n, "%%s_filter%d_cutoff" % n),
         cont("f%d_res" % n, "Filter %d Resonance" % n, "%%s_filter%d_resonance" % n),
         cont("f%d_env" % n, "Filter %d FEG Amount" % n, "%%s_filter%d_envmod" % n),
@@ -230,8 +248,9 @@ P += [
 ]
 # FX (the selected slot)
 P += [
-    {"key": "fx_type", "name": "FX Type", "options": [n for _, n in FX_TYPES], "default": 0,
-     "bind": ["int", "fx%x_type", [i for i, _ in FX_TYPES]]},
+    # the 0.1.0 list; the FX page uses fx_model (0.4.0, below)
+    {"key": "fx_type", "name": "FX Type (old)", "options": [n for i, n in FX_TYPES if i < FX_TYPES_0_1], "default": 0,
+     "bind": ["int", "fx%x_type", [i for i, _ in FX_TYPES if i < FX_TYPES_0_1]]},
 ]
 P += [cont("fx_p%d" % (i + 1), "FX Param %d" % (i + 1), "fx%%x_p%d" % i) for i in range(12)]
 P += [eng_opts("fx_on", "FX On", ["Off", "On"], 1)]
@@ -262,49 +281,82 @@ P += [readout("macro_%d_name" % (i + 1), "Macro %d Name" % (i + 1)) for i in ran
 # Surge's MPE mode and its per-note bend range, as Surge's own menu sets them. They belong to the instance, not the
 # patch: loading a patch keeps them, and the project stores them (src/engine.cpp, the state's MPE section).
 P += [
-    eng_opts("mpe", "MPE", ["Off", "On"], 0),
+    eng_opts("mpe", "MPE On", ["Off", "On"], 0),       # the names are the MPC plugin SDK's (docs/mpe.md), see 0.4.0
     eng_num("mpe_bend", "MPE Bend Range", 1, 96, 48, display="int"),
     readout("mpe_status", "MPE Status"),
 ]
 
 
 # ---- 0.3.1: MPC's PRESET menu ------------------------------------------------------------------------------------------
-# One VST program per entry (vst.json "programs"): 0 is the PATCH page's own sound, then each folder of PRESET_ROOT as a
-# heading followed by its patches, in Surge's order. src/engine.cpp builds the same list from Surge's patch list.
-PRESET_ROOT = "LinnStrument MPE"
-PRESET_FACTORY_SKIP = ("Templates", "Tutorials")     # Surge's factory folders that are not sounds (0.3.2)
+# One VST program per entry (vst.json "programs"): 0 is the PATCH page's own sound, then groups, each a heading followed
+# by its patches. The entries and their fixed order are tools/presets.lock (tools/presets.py).
+PRESETS = presets.entries()
+presets.check(PRESETS)
 
-
-def preset_count():
-    """1 + each group's heading and patches: the LinnStrument MPE folders (the 0.3.1 list, unchanged and first), then
-    Surge's factory folders but Templates and Tutorials. src/engine.cpp makePresets() builds the same list."""
-    data = os.path.join(ROOT, "third_party", "surge", "resources", "data")
-    n = 1
-    mpe = os.path.join(data, "patches_3rdparty", PRESET_ROOT)
-    for d in sorted(os.listdir(mpe)):
-        p = os.path.join(mpe, d)
-        k = sum(1 for _, _, fs in os.walk(p) for f in fs if f.lower().endswith(".fxp"))
-        if k:
-            n += 1 + k
-    fac = os.path.join(data, "patches_factory")
-    for d in sorted(os.listdir(fac)):
-        if d in PRESET_FACTORY_SKIP or not os.path.isdir(os.path.join(fac, d)):
-            continue
-        k = sum(1 for _, _, fs in os.walk(os.path.join(fac, d)) for f in fs if f.lower().endswith(".fxp"))
-        if k:
-            n += 1 + k
-    return n
-
-
-P += [eng_num("preset", "Preset", 0, preset_count() - 1, 0, display="int", poll=False)]
+P += [eng_num("preset", "Preset", 0, len(PRESETS) - 1, 0, display="int", poll=False)]
 # 0.3.2: choosing a patch on the PATCH page loads it once the choice has stopped changing (no LOAD press)
 P += [eng_opts("autoload", "Auto Load", ["Off", "On"], 1)]
+
+# ---- 0.4.0: Surge 1.4.1 and the MPC plugin SDK 1.2 ---------------------------------------------------------------------
+# Surge 1.4's whole filter and FX lists (see FILTER_TYPES_0_1); a filter type has up to 15 subtypes now
+for n in (1, 2):
+    P += [
+        opt("f%d_model" % n, "Filter %d Type" % n, "%%s_filter%d_type" % n),
+        intrange("f%d_sub" % n, "Filter %d Subtype" % n, "%%s_filter%d_subtype" % n, 0, 14),
+    ]
+P += [
+    {"key": "fx_model", "name": "FX Type", "options": [n for _, n in FX_TYPES], "default": 0,
+     "bind": ["int", "fx%x_type", [i for i, _ in FX_TYPES]]},
+]
+# The MPC's standard MPE settings, with the names the MPC looks for (SDK docs/mpe.md; "MPE On" and "MPE Bend Range" are
+# mpe and mpe_bend, above). They belong to the instance, as those do.
+P += [
+    eng_opts("mpe_lock", "MPE Parameter Lock", ["Off", "On"], 0),
+    eng_opts("mpe_zone", "MPE Zone", ["Lower Zone", "Upper Zone"], 0),
+    eng_num("mpe_channels", "MPE Channels", 1, 15, 15, display="int"),
+    eng_opts("mpe_perf_lock", "MPE Perf Param Lock", ["Off", "On"], 0),
+    eng_opts("mpe_press_on", "MPE Press On", ["Off", "On"], 1),
+    eng_opts("mpe_slide_on", "MPE Slide On", ["Off", "On"], 1),
+    eng_opts("mpe_timbre", "MPE Slide Range", ["Bipolar", "Unipolar"], 0),      # Surge 1.4: the Timbre modulator
+]
+# Browsing: only the MPE patches; and notes held over a patch change (Surge 1.4)
+P += [
+    eng_opts("mpe_only", "MPE Patches Only", ["Off", "On"], 0),
+    eng_opts("hold_notes", "Hold Notes On Load", ["Off", "On"], 0),
+]
+# Surge's presets for the selected FX slot's type and for the selected LFO
+P += [
+    trigger("fxpre_prev", "FX Preset Prev"), trigger("fxpre_next", "FX Preset Next"),
+    readout("fxpre_name", "FX Preset"),
+    trigger("lfopre_prev", "LFO Preset Prev"), trigger("lfopre_next", "LFO Preset Next"),
+    trigger("lfopre_cat_prev", "LFO Preset Folder Prev"), trigger("lfopre_cat_next", "LFO Preset Folder Next"),
+    readout("lfopre_name", "LFO Preset"),
+]
+# OPTIONS: what Surge's desktop editor has in a control's right-click menu, for one control at a time (the last one
+# moved, or the next with opt_prev / opt_next). What the switches are called depends on the control.
+P += [
+    trigger("opt_prev", "Option Control Prev"), trigger("opt_next", "Option Control Next"),
+    readout("opt_name", "Option Control"), readout("opt_value", "Option Control Value"),
+    eng_opts("opt_sync", "Option Tempo Sync", ["Off", "On"], 0),
+    eng_opts("opt_range", "Option Extend Range", ["Off", "On"], 0),
+    eng_opts("opt_abs", "Option Absolute", ["Off", "On"], 0),
+    eng_opts("opt_on", "Option Enabled", ["Off", "On"], 0),
+    readout("opt_sync_name", "Option Tempo Sync Label"), readout("opt_range_name", "Option Range Label"),
+    readout("opt_abs_name", "Option Absolute Label"), readout("opt_on_name", "Option Enabled Label"),
+    trigger("opt_mode_prev", "Option Mode Prev"), trigger("opt_mode_next", "Option Mode Next"),
+    eng_num("opt_mode", "Option Mode", 1, 16, 1, display="int"),
+    readout("opt_mode_name", "Option Mode Name"), readout("opt_mode_title", "Option Mode Label"),
+]
 
 # ---- checks --------------------------------------------------------------------------------------------------------
 keys = [p["key"] for p in P]
 assert len(keys) == len(set(keys)), "duplicate key"
 for p in P:
     assert "__" not in p["key"]
+    assert len(p.get("options", [])) <= 64, p["key"]          # src/engine.cpp KeyDef.vals
+for _old, _new in presets.renames().items():
+    assert os.path.exists(os.path.join(presets.DATA, _new)), _new
+    assert not os.path.exists(os.path.join(presets.DATA, _old)), _old
 
 # ---- write ---------------------------------------------------------------------------------------------------------
 KIND = {"cont": "B_CONT", "int": "B_INT", "bool": "B_BOOL", "intr": "B_INTR", "engine": "B_ENGINE"}
@@ -329,12 +381,25 @@ def main():
             lo, hi = (0.0, float(max(nopt - 1, 1))) if p.get("options") else (float(p["min"]), float(p["max"]))
             f.write('{"%s", %s, "%s", %d, {%s}, %sf, %sf},\n' % (p["key"], KIND[b[0]], pat, len(vals),
                                                                 ", ".join(str(v) for v in vals), repr(lo), repr(hi)))
+    def cstr(t):
+        return t.replace("\\", "\\\\").replace('"', '\\"')
+
+    with open(os.path.join(ROOT, "src", "preset_table.inc"), "w", encoding="utf-8") as f:
+        f.write("// GENERATED by tools/gen_params.py -- do not edit. MPC's PRESET menu, in its fixed order (tools/presets.lock):\n"
+                "// {patch file relative to Surge's data folder (\"\": a heading), name}\n")
+        for rel, name in PRESETS:
+            f.write('{"%s", "%s"},\n' % (cstr(rel), cstr(name)))
+    with open(os.path.join(ROOT, "src", "patch_renames.inc"), "w", encoding="utf-8") as f:
+        f.write("// GENERATED by tools/gen_params.py -- do not edit. Library patches Surge moved or renamed\n"
+                "// (tools/patch_renames.tsv): {old file, new file}\n")
+        for old, new in sorted(presets.renames().items()):
+            f.write('{"%s", "%s"},\n' % (cstr(old), cstr(new)))
     with open(os.path.join(ROOT, "src", "wt_pictures.inc"), "w") as f:
         f.write("// GENERATED by tools/gen_params.py -- do not edit. Factory and third-party wavetables with a picture\n"
                 "// (index + 1 = the wt_pic value that shows it; tools/wt_art.py draws them).\n")
         for rel in wt_pictures():
             f.write('"%s",\n' % rel.replace("\\", "\\\\").replace('"', '\\"'))
-    print("gen_params: %d parameters, %d wavetable pictures" % (len(P), len(wt_pictures())))
+    print("gen_params: %d parameters, %d wavetable pictures, %d presets" % (len(P), len(wt_pictures()), len(PRESETS)))
 
 
 if __name__ == "__main__":

@@ -210,7 +210,7 @@
     "Sine",
     "Wavetable",
     "S&H Noise",
-    "Audio In",
+    "Audio Input",
     "FM3",
     "FM2",
     "Window",
@@ -321,7 +321,7 @@
    "key": "wt",
    "name": "Wavetable",
    "min": 0,
-   "max": 760,
+   "max": 930,
    "default": 0,
    "dynamic_display": true,
    "display": "int",
@@ -395,7 +395,7 @@
    "key": "wt_pic",
    "name": "Wavetable Picture",
    "min": 0,
-   "max": 761,
+   "max": 918,
    "default": 0,
    "dynamic_display": true,
    "display": "int",
@@ -701,7 +701,7 @@
   },
   {
    "key": "f1_type",
-   "name": "Filter 1 Type",
+   "name": "Filter 1 Type (old)",
    "options": [
     "Off",
     "LP 12 dB",
@@ -742,7 +742,7 @@
   },
   {
    "key": "f1_subtype",
-   "name": "Filter 1 Subtype",
+   "name": "Filter 1 Subtype (old)",
    "min": 0,
    "max": 7,
    "default": 0,
@@ -783,7 +783,7 @@
   },
   {
    "key": "f2_type",
-   "name": "Filter 2 Type",
+   "name": "Filter 2 Type (old)",
    "options": [
     "Off",
     "LP 12 dB",
@@ -824,7 +824,7 @@
   },
   {
    "key": "f2_subtype",
-   "name": "Filter 2 Subtype",
+   "name": "Filter 2 Subtype (old)",
    "min": 0,
    "max": 7,
    "default": 0,
@@ -1239,7 +1239,7 @@
     "Polyphonic Aftertouch",
     "Channel Aftertouch",
     "Pitch Bend",
-    "Modulation Wheel",
+    "Modwheel",
     "Macro 1",
     "Macro 2",
     "Macro 3",
@@ -1323,7 +1323,7 @@
   },
   {
    "key": "fx_type",
-   "name": "FX Type",
+   "name": "FX Type (old)",
    "options": [
     "Off",
     "Delay",
@@ -1541,7 +1541,7 @@
    "key": "patch",
    "name": "Patch",
    "min": 0,
-   "max": 3007,
+   "max": 3562,
    "default": 0,
    "dynamic_display": true,
    "display": "int",
@@ -1853,7 +1853,7 @@
   },
   {
    "key": "mpe",
-   "name": "MPE",
+   "name": "MPE On",
    "options": [
     "Off",
     "On"
@@ -1882,7 +1882,7 @@
    "key": "preset",
    "name": "Preset",
    "min": 0,
-   "max": 699,
+   "max": 859,
    "default": 0,
    "dynamic_display": true,
    "display": "int",
@@ -1896,6 +1896,453 @@
     "On"
    ],
    "default": 1
+  },
+  {
+   "key": "f1_model",
+   "name": "Filter 1 Type",
+   "options": [
+    "Off",
+    "LP 12 dB",
+    "LP 24 dB",
+    "LP Legacy Ladder",
+    "HP 12 dB",
+    "HP 24 dB",
+    "BP 12 dB",
+    "N 12 dB",
+    "FX Comb +",
+    "FX Sample & Hold",
+    "LP Vintage Ladder",
+    "LP OB-Xd 12 dB",
+    "LP OB-Xd 24 dB",
+    "LP K35",
+    "HP K35",
+    "LP Diode Ladder",
+    "LP Cutoff Warp",
+    "HP Cutoff Warp",
+    "N Cutoff Warp",
+    "BP Cutoff Warp",
+    "HP OB-Xd 12 dB",
+    "N OB-Xd 12 dB",
+    "BP OB-Xd 12 dB",
+    "BP 24 dB",
+    "N 24 dB",
+    "FX Comb -",
+    "FX Allpass",
+    "FX Cutoff Warp AP",
+    "LP Res Warp",
+    "HP Res Warp",
+    "N Res Warp",
+    "BP Res Warp",
+    "FX Res Warp AP",
+    "MULTI Tri-pole",
+    "MULTI Fast SVF",
+    "MULTI Xpander"
+   ],
+   "default": 0
+  },
+  {
+   "key": "f1_sub",
+   "name": "Filter 1 Subtype",
+   "min": 0,
+   "max": 14,
+   "default": 0,
+   "display": "int",
+   "dynamic_display": true
+  },
+  {
+   "key": "f2_model",
+   "name": "Filter 2 Type",
+   "options": [
+    "Off",
+    "LP 12 dB",
+    "LP 24 dB",
+    "LP Legacy Ladder",
+    "HP 12 dB",
+    "HP 24 dB",
+    "BP 12 dB",
+    "N 12 dB",
+    "FX Comb +",
+    "FX Sample & Hold",
+    "LP Vintage Ladder",
+    "LP OB-Xd 12 dB",
+    "LP OB-Xd 24 dB",
+    "LP K35",
+    "HP K35",
+    "LP Diode Ladder",
+    "LP Cutoff Warp",
+    "HP Cutoff Warp",
+    "N Cutoff Warp",
+    "BP Cutoff Warp",
+    "HP OB-Xd 12 dB",
+    "N OB-Xd 12 dB",
+    "BP OB-Xd 12 dB",
+    "BP 24 dB",
+    "N 24 dB",
+    "FX Comb -",
+    "FX Allpass",
+    "FX Cutoff Warp AP",
+    "LP Res Warp",
+    "HP Res Warp",
+    "N Res Warp",
+    "BP Res Warp",
+    "FX Res Warp AP",
+    "MULTI Tri-pole",
+    "MULTI Fast SVF",
+    "MULTI Xpander"
+   ],
+   "default": 0
+  },
+  {
+   "key": "f2_sub",
+   "name": "Filter 2 Subtype",
+   "min": 0,
+   "max": 14,
+   "default": 0,
+   "display": "int",
+   "dynamic_display": true
+  },
+  {
+   "key": "fx_model",
+   "name": "FX Type",
+   "options": [
+    "Off",
+    "Delay",
+    "Reverb 1",
+    "Phaser",
+    "Rotary Speaker",
+    "Distortion",
+    "EQ",
+    "Frequency Shifter",
+    "Conditioner",
+    "Chorus",
+    "Vocoder",
+    "Reverb 2",
+    "Flanger",
+    "Ring Modulator",
+    "Airwindows",
+    "Neuron",
+    "Graphic EQ",
+    "Resonator",
+    "CHOW",
+    "Exciter",
+    "Ensemble",
+    "Combulator",
+    "Nimbus",
+    "Tape",
+    "Treemonster",
+    "Waveshaper",
+    "Mid-Side Tool",
+    "Bonsai",
+    "Audio Input",
+    "Floaty Delay"
+   ],
+   "default": 0
+  },
+  {
+   "key": "mpe_lock",
+   "name": "MPE Parameter Lock",
+   "options": [
+    "Off",
+    "On"
+   ],
+   "default": 0
+  },
+  {
+   "key": "mpe_zone",
+   "name": "MPE Zone",
+   "options": [
+    "Lower Zone",
+    "Upper Zone"
+   ],
+   "default": 0
+  },
+  {
+   "key": "mpe_channels",
+   "name": "MPE Channels",
+   "min": 1,
+   "max": 15,
+   "default": 15,
+   "dynamic_display": true,
+   "display": "int"
+  },
+  {
+   "key": "mpe_perf_lock",
+   "name": "MPE Perf Param Lock",
+   "options": [
+    "Off",
+    "On"
+   ],
+   "default": 0
+  },
+  {
+   "key": "mpe_press_on",
+   "name": "MPE Press On",
+   "options": [
+    "Off",
+    "On"
+   ],
+   "default": 1
+  },
+  {
+   "key": "mpe_slide_on",
+   "name": "MPE Slide On",
+   "options": [
+    "Off",
+    "On"
+   ],
+   "default": 1
+  },
+  {
+   "key": "mpe_timbre",
+   "name": "MPE Slide Range",
+   "options": [
+    "Bipolar",
+    "Unipolar"
+   ],
+   "default": 0
+  },
+  {
+   "key": "mpe_only",
+   "name": "MPE Patches Only",
+   "options": [
+    "Off",
+    "On"
+   ],
+   "default": 0
+  },
+  {
+   "key": "hold_notes",
+   "name": "Hold Notes On Load",
+   "options": [
+    "Off",
+    "On"
+   ],
+   "default": 0
+  },
+  {
+   "key": "fxpre_prev",
+   "name": "FX Preset Prev",
+   "min": 0.0,
+   "max": 1.0,
+   "momentary": true,
+   "type": "trigger",
+   "default": 0.0
+  },
+  {
+   "key": "fxpre_next",
+   "name": "FX Preset Next",
+   "min": 0.0,
+   "max": 1.0,
+   "momentary": true,
+   "type": "trigger",
+   "default": 0.0
+  },
+  {
+   "key": "fxpre_name",
+   "name": "FX Preset",
+   "min": 0.0,
+   "max": 1.0,
+   "default": 0.0,
+   "display": "string",
+   "type": "readout"
+  },
+  {
+   "key": "lfopre_prev",
+   "name": "LFO Preset Prev",
+   "min": 0.0,
+   "max": 1.0,
+   "momentary": true,
+   "type": "trigger",
+   "default": 0.0
+  },
+  {
+   "key": "lfopre_next",
+   "name": "LFO Preset Next",
+   "min": 0.0,
+   "max": 1.0,
+   "momentary": true,
+   "type": "trigger",
+   "default": 0.0
+  },
+  {
+   "key": "lfopre_cat_prev",
+   "name": "LFO Preset Folder Prev",
+   "min": 0.0,
+   "max": 1.0,
+   "momentary": true,
+   "type": "trigger",
+   "default": 0.0
+  },
+  {
+   "key": "lfopre_cat_next",
+   "name": "LFO Preset Folder Next",
+   "min": 0.0,
+   "max": 1.0,
+   "momentary": true,
+   "type": "trigger",
+   "default": 0.0
+  },
+  {
+   "key": "lfopre_name",
+   "name": "LFO Preset",
+   "min": 0.0,
+   "max": 1.0,
+   "default": 0.0,
+   "display": "string",
+   "type": "readout"
+  },
+  {
+   "key": "opt_prev",
+   "name": "Option Control Prev",
+   "min": 0.0,
+   "max": 1.0,
+   "momentary": true,
+   "type": "trigger",
+   "default": 0.0
+  },
+  {
+   "key": "opt_next",
+   "name": "Option Control Next",
+   "min": 0.0,
+   "max": 1.0,
+   "momentary": true,
+   "type": "trigger",
+   "default": 0.0
+  },
+  {
+   "key": "opt_name",
+   "name": "Option Control",
+   "min": 0.0,
+   "max": 1.0,
+   "default": 0.0,
+   "display": "string",
+   "type": "readout"
+  },
+  {
+   "key": "opt_value",
+   "name": "Option Control Value",
+   "min": 0.0,
+   "max": 1.0,
+   "default": 0.0,
+   "display": "string",
+   "type": "readout"
+  },
+  {
+   "key": "opt_sync",
+   "name": "Option Tempo Sync",
+   "options": [
+    "Off",
+    "On"
+   ],
+   "default": 0
+  },
+  {
+   "key": "opt_range",
+   "name": "Option Extend Range",
+   "options": [
+    "Off",
+    "On"
+   ],
+   "default": 0
+  },
+  {
+   "key": "opt_abs",
+   "name": "Option Absolute",
+   "options": [
+    "Off",
+    "On"
+   ],
+   "default": 0
+  },
+  {
+   "key": "opt_on",
+   "name": "Option Enabled",
+   "options": [
+    "Off",
+    "On"
+   ],
+   "default": 0
+  },
+  {
+   "key": "opt_sync_name",
+   "name": "Option Tempo Sync Label",
+   "min": 0.0,
+   "max": 1.0,
+   "default": 0.0,
+   "display": "string",
+   "type": "readout"
+  },
+  {
+   "key": "opt_range_name",
+   "name": "Option Range Label",
+   "min": 0.0,
+   "max": 1.0,
+   "default": 0.0,
+   "display": "string",
+   "type": "readout"
+  },
+  {
+   "key": "opt_abs_name",
+   "name": "Option Absolute Label",
+   "min": 0.0,
+   "max": 1.0,
+   "default": 0.0,
+   "display": "string",
+   "type": "readout"
+  },
+  {
+   "key": "opt_on_name",
+   "name": "Option Enabled Label",
+   "min": 0.0,
+   "max": 1.0,
+   "default": 0.0,
+   "display": "string",
+   "type": "readout"
+  },
+  {
+   "key": "opt_mode_prev",
+   "name": "Option Mode Prev",
+   "min": 0.0,
+   "max": 1.0,
+   "momentary": true,
+   "type": "trigger",
+   "default": 0.0
+  },
+  {
+   "key": "opt_mode_next",
+   "name": "Option Mode Next",
+   "min": 0.0,
+   "max": 1.0,
+   "momentary": true,
+   "type": "trigger",
+   "default": 0.0
+  },
+  {
+   "key": "opt_mode",
+   "name": "Option Mode",
+   "min": 1,
+   "max": 16,
+   "default": 1,
+   "dynamic_display": true,
+   "display": "int"
+  },
+  {
+   "key": "opt_mode_name",
+   "name": "Option Mode Name",
+   "min": 0.0,
+   "max": 1.0,
+   "default": 0.0,
+   "display": "string",
+   "type": "readout"
+  },
+  {
+   "key": "opt_mode_title",
+   "name": "Option Mode Label",
+   "min": 0.0,
+   "max": 1.0,
+   "default": 0.0,
+   "display": "string",
+   "type": "readout"
   }
  ]
 }

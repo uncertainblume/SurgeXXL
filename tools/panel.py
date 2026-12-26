@@ -13,6 +13,11 @@ the descriptions here. Coordinates are page pixels (x 0..1280, y 0..628); layout
 
 Q-Links come from qlinks.json, the file the SurgeXXL Q-Link Map saves (format "qlink-map 1", as BAZZLINE's): per page,
 knob n = Q-Link page (n-1)//8 + 1, knob (n-1)%8 + 1. A page missing from it gets the default order (DEFAULT_QLINKS).
+
+The MPC has eight function keys, one per page. Two more pages share a key with another one (SUB_OF): MPE with PATCH and
+OPTIONS with MOD, as Akai's own MPE pages do (MPC plugin SDK, docs/ui-guide.md): a button on the page opens them (goto),
+as does pressing the key again, and their BACK button returns. The newer pages follow the SDK's sizes (docs/ui-design.md):
+touch targets of at least 48 px, lettering from 22 px where the page has room.
 """
 import json
 import os
@@ -24,8 +29,9 @@ W, H = 1280, 628
 BG = (0x28, 0x28, 0x28)
 QLINK_FILE = os.path.join(ROOT, "qlinks.json")
 
-TABS = ["OSC", "MIXER", "FILTER", "ENV / LFO", "STEP SEQ", "MOD", "FX", "PATCH"]
-PAGE_IDS = ["osc", "mixer", "filter", "envlfo", "stepseq", "mod", "fx", "patch"]
+TABS = ["OSC", "MIXER", "FILTER", "ENV / LFO", "STEP SEQ", "MOD", "FX", "PATCH", "MPE", "OPTIONS"]
+PAGE_IDS = ["osc", "mixer", "filter", "envlfo", "stepseq", "mod", "fx", "patch", "mpe", "options"]
+SUB_OF = {8: 7, 9: 5}       # page -> the page whose function key it shares
 
 PARAMS = json.load(open(os.path.join(ROOT, "params.json")))["params"]
 P = {p["key"]: p for p in PARAMS}
@@ -48,6 +54,7 @@ def options(key):
 #   button  a trigger: x, y, w, h, text, style (dark / orange / red)
 #   popup   a field that opens the option list (mpc-vst-plugins popup): x, y, w, h
 #   readout live text: x, y, w, h, size, colour, align
+#   goto    a button that opens a page of the same function key (no parameter): x, y, w, h, text, page, style
 C = []
 
 
@@ -87,6 +94,16 @@ def readout(tab, key, x, y, w, h, size=20, colour="fb9013", align="left"):
 
 def popup(tab, key, x, y, w, h):
     return add(tab, "popup", key, x=x, y=y, w=w, h=h)
+
+
+GOTO = []
+COVERS = []      # (page, switch parameter, x, y, w, h): dimmed while the switch is off; a tap there turns it on
+
+
+def goto(tab, page, x, y, w, h, text, style="dark", fs=16):
+    assert SUB_OF.get(tab, tab) == SUB_OF.get(page, page), "goto: %s and %s share no function key" % (TABS[tab], TABS[page])
+    GOTO.append({"tab": tab, "kind": "goto", "page": page, "x": x, "y": y, "w": w, "h": h, "text": text, "style": style,
+                 "fs": fs})
 
 
 # Baked (static) artwork: frames with a title tab, sub-headers, text, LCD windows, lines.
@@ -131,7 +148,7 @@ text(T, 132, 534, 120, "Retrigger", 18)
 # the wavetable: name and folder, its picture, browsing
 lcd(T, 292, 52, 636, 140)
 readout(T, "wt_name", 304, 62, 410, 40, size=26)
-readout(T, "wt_folder", 304, 108, 410, 26, size=15, colour="c97a1c")
+readout(T, "wt_folder", 304, 106, 410, 28, size=22, colour="c97a1c")
 add(T, "picture", "wt_pic", x=720, y=58, w=200, h=128)
 button(T, "wt_prev", 292, 202, 58, 40, "<")
 button(T, "wt_next", 356, 202, 58, 40, ">")
@@ -195,9 +212,9 @@ popup(T, "ws_type", 906, 62, 214, 52)
 knob(T, "ws_drive", 1196, 86, 58, "", value=False)
 text(T, 1150, 118, 92, "DRIVE", 13, (0xcf, 0xcf, 0xcf))
 for n, x0 in ((1, 12), (2, 798)):
-    popup(T, "f%d_type" % n, x0 + 18, 202, 230, 46)
-    knob(T, "f%d_subtype" % n, x0 + 410, 216, 40, "", value=True, vw=90)
-    text(T, x0 + 348, 210, 60, "SUB", 13, (0xcf, 0xcf, 0xcf), align="right")
+    popup(T, "f%d_model" % n, x0 + 18, 202, 214, 52)
+    knob(T, "f%d_sub" % n, x0 + 268, 228, 52, value_at=(x0 + 300, 220, 164, 32), value_size=26, value_align="left")
+    text(T, x0 + 300, 201, 160, "SUBTYPE", 14, (0xcf, 0xcf, 0xcf), align="left")
     for i, (k, lab) in enumerate((("cutoff", "Cutoff"), ("res", "Resonance"), ("env", "FEG Amt"), ("ktrk", "Keytrack"))):
         slider(T, "f%d_%s" % (n, k), x0 + 32 + i * 110, 272, 2.75, lab)
 add(T, "lit", "f2_linkres", x=818, y=572, size=30)
@@ -220,18 +237,24 @@ for gi, (pre, title, col) in enumerate((("aeg", "AMP EG", "red"), ("feg", "FILTE
     for i, (k, lab) in enumerate((("ash", "ATK SHAPE"), ("dsh", "DEC SHAPE"), ("rsh", "REL SHAPE"))):
         text(T, x0 + i * 96, 458, 92, lab, 12, (0xcf, 0xcf, 0xcf))
         knob(T, "%s_%s" % (pre, k), x0 + 46 + i * 96, 504, 50, "", detents=True, value=True)
-seg(T, "lfo_sel", grid(660, 52, 94, 44, 6, 6, gx=5), fs=15)
-seg(T, "lfo_shape", grid(660, 112, 113, 36, 5, 10), fs=14)
+seg(T, "lfo_sel", grid(660, 48, 94, 44, 6, 6, gx=5), fs=15)
+seg(T, "lfo_shape", grid(660, 100, 113, 36, 5, 10, gy=4), fs=14)
 for i, (k, lab) in enumerate((("lfo_rate", "Rate"), ("lfo_phase", "Phase"), ("lfo_amp", "Amplitude"),
                               ("lfo_deform", "Deform"))):
-    knob(T, k, 712 + i * 144, 244, 76, lab, fs=16)
-text(T, 660, 342, 90, "TRIGGER", 14, (0xcf, 0xcf, 0xcf), align="left")
-seg(T, "lfo_trig", [(746, 334, 110, 36), (860, 334, 124, 36), (988, 334, 104, 36)], fs=14)
-add(T, "lit", "lfo_uni", x=1108, y=337, size=30)
-text(T, 1142, 342, 120, "UNIPOLAR", 14, align="left")
-header(T, 660, 388, 590, "LFO EG")
+    knob(T, k, 712 + i * 144, 218, 70, lab, fs=16)
+text(T, 660, 312, 90, "TRIGGER", 14, (0xcf, 0xcf, 0xcf), align="left")
+seg(T, "lfo_trig", [(746, 304, 110, 36), (860, 304, 124, 36), (988, 304, 104, 36)], fs=14)
+add(T, "lit", "lfo_uni", x=1108, y=307, size=30)
+text(T, 1142, 312, 120, "UNIPOLAR", 14, align="left")
+button(T, "lfopre_cat_prev", 660, 350, 96, 48, "< FOLDER", fs=15)
+button(T, "lfopre_cat_next", 762, 350, 96, 48, "FOLDER >", fs=15)
+button(T, "lfopre_prev", 864, 350, 56, 48, "<", fs=20)
+button(T, "lfopre_next", 926, 350, 56, 48, ">", fs=20)
+lcd(T, 990, 350, 264, 48)
+readout(T, "lfopre_name", 1000, 351, 246, 46, size=26)
+header(T, 660, 406, 590, "LFO EG")
 for i, k in enumerate(("delay", "attack", "hold", "decay", "sustain", "release")):
-    slider(T, "lfo_%s" % k, 672 + i * 98, 424, 1.65, k.capitalize(), fs=14)
+    slider(T, "lfo_%s" % k, 674 + i * 98, 440, 1.42, k.capitalize(), fs=14)
 
 # ---------------------------------------------------------------------------------------------------------- 4 STEP SEQ
 T = 4
@@ -252,6 +275,9 @@ frame(T, 12, 26, 1256, 590, "MODULATION")
 header(T, 30, 50, 240, "SCENE")
 seg(T, "scene", [(30, 86, 110, 44), (146, 86, 110, 44)], fs=22)
 header(T, 300, 50, 340, "ROUTING")
+goto(T, 9, 1040, 60, 210, 64, "OPTIONS", style="orange", fs=24)
+text(T, 660, 72, 366, "What Surge keeps in a control's", 17, (0xcf, 0xcf, 0xcf), align="right")
+text(T, 660, 94, 366, "right-click menu: tempo sync, ranges, modes", 17, (0xcf, 0xcf, 0xcf), align="right")
 knob(T, "mod_slot", 360, 120, 64, "", value=True)
 text(T, 400, 92, 220, "Turn for the next routing; past the last: NEW", 13, (0xcf, 0xcf, 0xcf), align="left")
 header(T, 30, 170, 1220, "SOURCE")
@@ -261,7 +287,7 @@ lcd(T, 30, 326, 900, 70)
 readout(T, "mod_target", 44, 334, 870, 54, size=28)
 button(T, "mod_learn", 950, 326, 150, 70, "LEARN", style="orange", fs=24)
 button(T, "mod_clear", 1110, 326, 140, 70, "CLEAR", style="red", fs=22)
-readout(T, "mod_info", 30, 404, 900, 30, size=16, colour="cfcfcf")
+readout(T, "mod_info", 30, 404, 900, 30, size=24, colour="cfcfcf")
 header(T, 30, 446, 1220, "DEPTH")
 knob(T, "mod_depth", 120, 530, 90, "", value=True)
 text(T, 200, 500, 1000, "LEARN, then touch or turn a control on any page: it becomes the target of the routing "
@@ -280,11 +306,15 @@ for i in range(4):
 header(T, 28, 508, 420, "RETURNS")
 for i in range(4):
     knob(T, "ret_%d" % (i + 1), 80 + i * 104, 566, 48, "Return %d" % (i + 1), fs=13, value=False)
-popup(T, "fx_type", 500, 54, 260, 58)
-add(T, "lit", "fx_on", x=944, y=68, size=30)
-text(T, 980, 72, 50, "ON", 16, align="left")
+popup(T, "fx_model", 500, 54, 250, 58)
+add(T, "lit", "fx_on", x=764, y=59, size=48)
+text(T, 818, 74, 34, "ON", 17, align="left")
+button(T, "fxpre_prev", 862, 54, 58, 58, "<", fs=22)
+button(T, "fxpre_next", 928, 54, 58, 58, ">", fs=22)
+lcd(T, 994, 54, 260, 58)
+readout(T, "fxpre_name", 1006, 55, 240, 56, size=28)
 for i in range(12):
-    knob(T, "fx_p%d" % (i + 1), 560 + (i % 6) * 128, 196 + (i // 6) * 190, 80, "", labels_by="fx_type", value=True)
+    knob(T, "fx_p%d" % (i + 1), 560 + (i % 6) * 128, 196 + (i // 6) * 190, 80, "", labels_by="fx_model", value=True)
 text(T, 500, 538, 200, "FX CHAIN", 14, (0xcf, 0xcf, 0xcf), align="left")
 seg(T, "fx_bypass", grid(500, 562, 180, 40, 4, 4, gx=6), fs=14)
 
@@ -294,33 +324,37 @@ frame(T, 12, 26, 760, 590, "PATCH")
 frame(T, 788, 26, 480, 590, "VOICE")
 lcd(T, 30, 54, 724, 100)
 readout(T, "patch_browse", 44, 60, 696, 56, size=40)
-readout(T, "patch_cat", 44, 116, 696, 30, size=16, colour="c97a1c")
-button(T, "patch_prev", 30, 166, 64, 46, "<", fs=20)
-button(T, "patch_next", 100, 166, 64, 46, ">", fs=20)
-button(T, "cat_prev", 176, 166, 110, 46, "< CAT", fs=15)
-button(T, "cat_next", 292, 166, 110, 46, "CAT >", fs=15)
-button(T, "patch_load", 462, 166, 100, 46, "LOAD", style="orange", fs=20)
-button(T, "patch_save", 568, 166, 90, 46, "SAVE", fs=20)
-add(T, "lit", "autoload", x=668, y=170, size=38)
-text(T, 710, 172, 46, "AUTO", 13, (0xcf, 0xcf, 0xcf), align="left")
-text(T, 710, 188, 46, "LOAD", 13, (0xcf, 0xcf, 0xcf), align="left")
-knob(T, "patch", 434, 190, 34, "", value=False)
+readout(T, "patch_cat", 44, 116, 696, 30, size=24, colour="c97a1c")
+button(T, "patch_prev", 30, 161, 64, 50, "<", fs=20)
+button(T, "patch_next", 100, 161, 64, 50, ">", fs=20)
+button(T, "cat_prev", 176, 161, 110, 50, "< CAT", fs=15)
+button(T, "cat_next", 292, 161, 110, 50, "CAT >", fs=15)
+button(T, "patch_load", 462, 161, 100, 50, "LOAD", style="orange", fs=20)
+button(T, "patch_save", 568, 161, 90, 50, "SAVE", fs=20)
+add(T, "lit", "autoload", x=665, y=162, size=48)
+text(T, 717, 168, 46, "AUTO", 15, (0xcf, 0xcf, 0xcf), align="left")
+text(T, 717, 186, 46, "LOAD", 15, (0xcf, 0xcf, 0xcf), align="left")
+knob(T, "patch", 432, 186, 48, "", value=False)
 text(T, 30, 226, 120, "LOADED", 13, (0xcf, 0xcf, 0xcf), align="left")
-readout(T, "patch_name", 100, 220, 650, 30, size=20, colour="ffffff")
+readout(T, "patch_name", 100, 217, 650, 32, size=26, colour="ffffff")
 header(T, 30, 262, 724, "MACROS")
 for i in range(8):
     cx = 74 + i * 90
     knob(T, "macro_%d" % (i + 1), cx, 340, 66, "", value=True, value_dy=24)
-    readout(T, "macro_%d_name" % (i + 1), cx - 44, 375, 88, 22, size=14, colour="ffffff", align="center")
+    readout(T, "macro_%d_name" % (i + 1), cx - 45, 374, 90, 26, size=22, colour="ffffff", align="center")
 header(T, 30, 420, 724, "MPE")
-seg(T, "mpe", [(30, 458, 96, 46), (132, 458, 96, 46)], ["OFF", "ON"], fs=20)
-knob(T, "mpe_bend", 330, 486, 74, "Bend Range", fs=15)
-text(T, 420, 452, 330, "Send the controller from a MIDI track:", 14, (0xcf, 0xcf, 0xcf), align="left")
-text(T, 420, 474, 330, "out port SurgeXXL MIDI In, channel Any.", 14, (0xcf, 0xcf, 0xcf), align="left")
-text(T, 420, 496, 330, "Bend Range: as the controller's (48).", 14, (0xcf, 0xcf, 0xcf), align="left")
-readout(T, "mpe_status", 30, 586, 724, 24, size=15, colour="c97a1c")
+seg(T, "mpe", [(30, 460, 90, 56), (128, 460, 90, 56)], ["OFF", "ON"], fs=22)
+knob(T, "mpe_bend", 286, 488, 70, "Bend Range", fs=15)
+goto(T, 8, 360, 460, 170, 56, "MPE SETUP", style="orange", fs=22)
+add(T, "lit", "mpe_only", x=552, y=458, size=48)
+text(T, 608, 462, 150, "MPE PATCHES", 17, (0xff, 0xff, 0xff), align="left")
+text(T, 608, 482, 150, "ONLY", 17, (0xff, 0xff, 0xff), align="left")
+add(T, "lit", "hold_notes", x=552, y=524, size=48)
+text(T, 608, 528, 150, "HELD NOTES", 17, (0xff, 0xff, 0xff), align="left")
+text(T, 608, 548, 150, "STAY ON LOAD", 17, (0xff, 0xff, 0xff), align="left")
+readout(T, "mpe_status", 30, 582, 724, 28, size=22, colour="c97a1c")
 header(T, 806, 50, 120, "SCENE")
-seg(T, "scene", [(806, 86, 60, 44), (872, 86, 60, 44)], fs=22)
+seg(T, "scene", [(806, 86, 60, 56), (872, 86, 60, 56)], fs=22)
 header(T, 960, 50, 290, "SCENE MODE")
 seg(T, "scene_mode", grid(960, 86, 142, 36, 2, 4), ["Single", "Key Split", "Dual", "Ch. Split"], fs=14)
 header(T, 806, 168, 444, "PLAY MODE")
@@ -329,7 +363,63 @@ for i, (k, lab) in enumerate((("poly_limit", "Poly Limit"), ("portamento", "Port
     knob(T, k, 872 + i * 156, 346, 74, lab, fs=15)
 for i, (k, lab) in enumerate((("volume", "Volume"), ("bend_dn", "Bend Down"), ("split_key", "Split Point"))):
     knob(T, k, 872 + i * 156, 470, 74, lab, fs=15)
-button(T, "panic", 1010, 572, 220, 36, "PANIC", style="red", fs=20)
+button(T, "panic", 1010, 562, 220, 48, "PANIC", style="red", fs=20)
+
+# ---------------------------------------------------------------------------------------------------------- 8 MPE
+# The MPC's standard MPE settings, named and grouped as on its own instruments (MPC plugin SDK docs/ui-guide.md, "MPE
+# settings page"), with what is Surge's own: Slide's range.
+T = 8
+GREY = (0xcf, 0xcf, 0xcf)
+goto(T, 7, 12, 8, 150, 56, "< BACK", fs=22)
+text(T, 180, 22, 300, "MPE", 34, align="left")
+readout(T, "mpe_status", 480, 12, 786, 48, size=30, colour="c97a1c", align="right")
+frame(T, 12, 96, 1256, 268, "MIDI SETTINGS")
+text(T, 36, 142, 200, "MPE On", 24, align="left")
+seg(T, "mpe", [(180, 126, 110, 64), (298, 126, 110, 64)], ["OFF", "ON"], fs=24)
+text(T, 836, 142, 170, "Param Lock", 24, align="right")
+seg(T, "mpe_lock", [(1020, 126, 110, 64), (1138, 126, 110, 64)], ["OFF", "ON"], fs=24)
+text(T, 36, 232, 140, "Zone", 24, align="left")
+seg(T, "mpe_zone", [(180, 216, 220, 64), (408, 216, 220, 64)], ["LOWER ZONE", "UPPER ZONE"], fs=24)
+text(T, 36, 300, 620, "Lower: master channel 1, notes from 2 up.", 22, GREY, align="left")
+text(T, 36, 328, 620, "Upper: master channel 16, notes from 15 down.", 22, GREY, align="left")
+knob(T, "mpe_channels", 790, 250, 88, "Channels", fs=22, vw=110, value_size=32)
+knob(T, "mpe_bend", 1010, 250, 88, "Bend Range +/-", fs=22, vw=170, value_size=32)
+frame(T, 12, 398, 1256, 218, "MPE PERFORMANCE")
+text(T, 36, 446, 140, "Press", 24, align="left")
+seg(T, "mpe_press_on", [(180, 430, 110, 64), (298, 430, 110, 64)], ["OFF", "ON"], fs=24)
+text(T, 836, 446, 170, "Param Lock", 24, align="right")
+seg(T, "mpe_perf_lock", [(1020, 430, 110, 64), (1138, 430, 110, 64)], ["OFF", "ON"], fs=24)
+text(T, 36, 526, 140, "Slide", 24, align="left")
+seg(T, "mpe_slide_on", [(180, 510, 110, 64), (298, 510, 110, 64)], ["OFF", "ON"], fs=24)
+text(T, 430, 526, 190, "Slide moves", 24, align="right")
+seg(T, "mpe_timbre", [(634, 510, 240, 64), (882, 510, 240, 64)], ["UP AND DOWN", "UP ONLY"], fs=24)
+COVERS.append((T, "mpe", 12, 200, 1256, 418))      # all but MPE On and its Param Lock, as on the MPC's own MPE pages
+text(T, 36, 584, 1210, "Param Lock keeps the settings beside it when a sound or project loads. The MPC turns it on when it sets MPE up.",
+     22, GREY, align="left")
+
+# ---------------------------------------------------------------------------------------------------------- 9 OPTIONS
+T = 9
+goto(T, 5, 12, 8, 150, 56, "< BACK", fs=22)
+text(T, 180, 22, 1080, "OPTIONS", 34, align="left")
+text(T, 400, 26, 866, "for the control you moved last on any page", 24, GREY, align="right")
+frame(T, 12, 96, 1256, 130, "CONTROL")
+button(T, "opt_prev", 30, 130, 80, 72, "<", fs=30)
+button(T, "opt_next", 118, 130, 80, 72, ">", fs=30)
+lcd(T, 214, 126, 1036, 80)
+readout(T, "opt_name", 232, 130, 700, 72, size=44)
+readout(T, "opt_value", 940, 130, 292, 72, size=38, colour="ffffff", align="right")
+frame(T, 12, 260, 1256, 188, "SWITCHES")
+for i, k in enumerate(("sync", "range", "abs", "on")):
+    x0, y0 = (36, 660)[i % 2], (292, 368)[i // 2]
+    readout(T, "opt_%s_name" % k, x0, y0, 340, 64, size=34, colour="ffffff")
+    seg(T, "opt_%s" % k, [(x0 + 350, y0, 110, 64), (x0 + 468, y0, 110, 64)], ["OFF", "ON"], fs=24)
+frame(T, 12, 482, 1256, 134, "MODE")
+button(T, "opt_mode_prev", 30, 516, 80, 72, "<", fs=30)
+button(T, "opt_mode_next", 118, 516, 80, 72, ">", fs=30)
+lcd(T, 214, 512, 850, 80)
+readout(T, "opt_mode_title", 232, 514, 700, 28, size=24, colour="c97a1c")
+readout(T, "opt_mode_name", 232, 540, 814, 48, size=38)
+knob(T, "opt_mode", 1160, 538, 76, "", vw=130, value_size=30)
 
 # ---------------------------------------------------------------------------------------------------------- Q-Links
 # The first order of each page's knobs (8 per Q-Link page); qlinks.json (the Q-Link Map) replaces it. "-": empty knob.
@@ -340,8 +430,8 @@ DEFAULT_QLINKS = {
               "fm_depth", "noise_color", "osc_drift", "sc_pan", "sc_width", "fm_routing", "route_o1", "route_o2",
               "mute_o1", "mute_o2", "mute_o3", "mute_noise", "solo_o1", "solo_o2", "solo_o3", "solo_noise"],
     "filter": ["f1_cutoff", "f1_res", "f1_env", "f1_ktrk", "f2_cutoff", "f2_res", "f2_env", "f2_ktrk",
-               "feedback", "f_balance", "highpass", "ws_drive", "f1_type", "f2_type", "ws_type", "fb_config",
-               "f1_subtype", "f2_subtype"],
+               "feedback", "f_balance", "highpass", "ws_drive", "f1_model", "f2_model", "ws_type", "fb_config",
+               "f1_sub", "f2_sub"],
     "envlfo": ["aeg_a", "aeg_d", "aeg_s", "aeg_r", "feg_a", "feg_d", "feg_s", "feg_r",
                "lfo_rate", "lfo_phase", "lfo_amp", "lfo_deform", "lfo_shape", "lfo_sel", "lfo_trig", "lfo_uni",
                "lfo_delay", "lfo_attack", "lfo_hold", "lfo_decay", "lfo_sustain", "lfo_release", "aeg_mode",
@@ -349,11 +439,14 @@ DEFAULT_QLINKS = {
     "stepseq": ["seq_%d" % (i + 1) for i in range(16)] + ["seq_start", "seq_end", "lfo_sel"],
     "mod": ["mod_depth", "mod_slot", "mod_src", "scene"],
     "fx": ["fx_p1", "fx_p2", "fx_p3", "fx_p4", "fx_p5", "fx_p6", "fx_p7", "fx_p8",
-           "fx_p9", "fx_p10", "fx_p11", "fx_p12", "fx_type", "fx_sel", "fx_on", "fx_bypass",
+           "fx_p9", "fx_p10", "fx_p11", "fx_p12", "fx_model", "fx_sel", "fx_on", "fx_bypass",
            "send_1", "send_2", "send_3", "send_4", "ret_1", "ret_2", "ret_3", "ret_4"],
     "patch": ["macro_%d" % (i + 1) for i in range(8)] + ["patch", "volume", "poly_limit", "portamento", "bend_up",
                                                          "bend_dn", "play_mode", "scene", "scene_mode", "split_key", "mpe",
                                                          "mpe_bend", "autoload"],
+    # knob column 1 as on the MPC's own MPE pages, then Press and Slide
+    "mpe": ["mpe", "mpe_zone", "mpe_channels", "mpe_bend", "mpe_press_on", "mpe_slide_on", "mpe_timbre"],
+    "options": ["opt_mode", "opt_sync", "opt_range", "opt_abs", "opt_on"],
 }
 
 
@@ -404,6 +497,19 @@ def qlink_order(tab):
                 slots.pop()
             return slots
     return default_qlinks(tab)
+
+
+def key_pages(tab):
+    """the pages on the same function key, the one it opens first; each may have several Q-Link pages"""
+    host = SUB_OF.get(tab, tab)
+    return [host] + [t for t in sorted(SUB_OF) if SUB_OF[t] == host]
+
+
+def key_place(tab):
+    """(function key index, the place of the page's first Q-Link page on that key, how many the key has)"""
+    pages = key_pages(tab)
+    n = [len(qlink_pages(t)) for t in pages]
+    return pages[0], sum(n[:pages.index(tab)]), sum(n)
 
 
 def qlink_pages(tab):
@@ -496,7 +602,9 @@ def main():
             raise SystemExit("layout.conf is stale: run python3 tools/panel.py --write")
         return
     open(path, "w").write(out)
-    print("panel: %d controls on %d pages -> layout.conf" % (len(C), len(TABS)))
+    tabs = sum(len(qlink_pages(t)) for t in range(len(TABS)))
+    assert tabs <= 32 and all(key_place(t)[2] <= 8 for t in range(len(TABS))), "the MPC takes 32 pages, 8 per key"
+    print("panel: %d controls on %d pages (%d with their Q-Link pages) -> layout.conf" % (len(C), len(TABS), tabs))
 
 
 if __name__ == "__main__":

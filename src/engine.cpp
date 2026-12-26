@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SurgeXXL: Surge XT (the Surge Synth Team's open-source hybrid synthesizer) as an MPC OS VST2 instrument for the
-// Akai Force. The sound engine is Surge XT 1.3.4's own, vendored and built headless (third_party/surge, see
+// Akai Force and MPCs. The sound engine is Surge XT 1.4.1's own, vendored and built headless (third_party/surge, see
 // src/VENDORED.md), the way Surge's VCV Rack modules build it. This file is the plugin layer: it drives one
 // SurgeSynthesizer from MPC through the mpc-vst-plugins engine interface (wrapper/engine.h).
 //
@@ -13,11 +13,17 @@
 // Patches: the browse list is Surge's own (factory, third party, then the user's folder), in Surge's order; LOAD loads
 // the browsed patch on the plugin's own load thread (nothing else touches the synth meanwhile), SAVE writes the sound as "SurgeXXL NNN" to the user folder.
 // Wavetables: the selected oscillator's table is picked from Surge's list (factory, third party, the user's
-// Wavetables folder); wt_pic tells the skin which picture to show (factory and third-party tables have one).
+// Wavetables folder); wt_pic tells the skin which picture to show (factory and third-party tables have one). A scripted
+// one (.wtscript, Surge 1.4) is generated on Surge's own generator thread and swapped in when it is ready.
 // The user folder is "SurgeXXL" next to the "Synths" folder the plugin is installed in (/sdcard/SurgeXXL on a Force):
 // Patches/ and Wavetables/ there, as Surge's own user folder.
 //
-// FX: Spring Reverb is not built (tools/gen_params.py REMOVED_FX); a patch that uses it loads with that slot off.
+// FX: Spring Reverb and Convolution are not built (tools/gen_params.py REMOVED_FX); a patch that uses one loads with that
+// slot off.
+// MPE: Surge's own, with the MPC's standard settings (MPC plugin SDK 1.2, docs/mpe.md): the MPC sets them itself through
+// its MPE extension (tools/wrap_chunk.py), and the MPE page shows them.
+// OPTIONS: Surge's desktop editor keeps many settings in a control's right-click menu; the OPTIONS page has them for the
+// control moved last.
 // Output: Surge's stereo out, through RMXXXL's brickwall limiter (-0.3 dBFS), to MPC's int16.
 // State: the whole Surge patch (Surge's own saveRaw: parameters, modulation, wavetables, step sequences, MSEGs) as
 // base64 text in the plugin chunk, with the page selections in front.
@@ -31,6 +37,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
+#include <future>
+#include <memory>
 #include <string>
 #include <pthread.h>
 #include <chrono>
@@ -39,7 +48,15 @@
 
 #include "SurgeSynthesizer.h"
 #include "SurgeStorage.h"
+#include "FxPresetAndClipboardManager.h"
+#include "ModulatorPresetManager.h"
 #include "dsp/Effect.h"
+#include "dsp/WavetableScriptEvaluator.h"
+#include "dsp/WtGenService.h"
+#include "dsp/modulators/FormulaModulationHelper.h"
+#include "dsp/oscillators/ModernOscillator.h"
+#include "dsp/oscillators/OscillatorCommonFunctions.h"
+#include "dsp/oscillators/StringOscillator.h"
 
 #include "alsa_seq.h"
 #include "denormals.h"
@@ -73,10 +90,22 @@ const char *kWtPictures[] = {
 };
 const int kNumWtPictures = sizeof(kWtPictures) / sizeof(kWtPictures[0]);
 
+// MPC's PRESET menu, in its fixed order (tools/presets.lock): the patch file ("": a heading) and the name shown
+struct PresetDef {
+  const char *file, *name;
+};
+const PresetDef kPresets[] = {
+#include "preset_table.inc"
+};
+// library patches Surge has moved or renamed since a project may have been saved (tools/patch_renames.tsv): old, new
+const char *const kPatchRenames[][2] = {
+#include "patch_renames.inc"
+};
+
 const float kSampleRate = 44100.0f;
-const char *const kVersion = "0.3.6";
+const char *const kVersion = "0.4.0";
 const uint64_t kGestureFrames = 15435;   // 0.35 s: trigger sets closer than this are one Q-Link turn
-const int kRemovedFx[] = {27};           // Spring Reverb (Surge's fx type number)
+const int kRemovedFx[] = {27, 31};       // Spring Reverb, Convolution (Surge's fx type numbers)
 const char *kSlotNames[n_fx_slots] = {"A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4",
                                       "S1", "S2", "S3", "S4", "G1", "G2", "G3", "G4"};
 
@@ -159,24 +188,73 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
   // Surge's MPE mode and per-note bend range (semitones): the instance's, kept across patch loads, in the state
   bool mpe = false;
   int mpeBend = 48;
+  // The rest of the MPC's standard MPE settings (MPC plugin SDK docs/mpe.md). While a Param Lock is on, a restored state
+  // leaves its section, the lock included, as it is. (A patch load changes none of them but one: loadBrowsed().)
+  bool mpeLock = false, mpePerfLock = false;
+  int mpeZone = 0;                      // 0: Lower Zone (master channel 1, notes from 2 up); 1: Upper Zone (16, from 15 down)
+  int mpeChannels = 15;                 // the zone's note channels
+  bool mpePress = true, mpeSlide = true;  // off: the notes' pressure / CC 74 is not listened to
+  bool mpeUni = false;                  // Slide (Surge's Timbre modulator) from 0 up, instead of around its middle
   void applyMpe() {
     synth->mpeEnabled = mpe;
     synth->storage.mpePitchBendRange = (float)mpeBend;
+    synth->mpeTimbreIsUnipolar = mpeUni;
+  }
+  // Surge plays the Lower Zone: channel 0 is the zone's master channel, the others carry a note each. The Upper Zone is
+  // the same, mirrored. A channel outside the zone is an ordinary one, without expression of its own: Surge's channel 0.
+  int zoneChannel(int ch) {
+    if (!mpe) return ch;
+    int c = mpeZone ? 15 - ch : ch;
+    return c > mpeChannels ? 0 : c;
+  }
+  void restSlide() {                    // Slide back to its resting place on every channel
+    for (auto &c : synth->channelState) c.timbre = 0.f;
+  }
+  // The MPE settings may be set at any time, also while a patch loads (the synth is then the loader's: they reach it
+  // when the load is done, afterPatchLoad()).
+  void setMpe(bool on, int zone, int channels) {
+    if (on == mpe && zone == mpeZone && channels == mpeChannels) return;
+    if (!loading) synth->allNotesOff(), clearHeld();     // voices started before would keep the wrong channel handling
+    mpe = on;
+    mpeZone = zone;
+    mpeChannels = channels;
+    if (!loading) {
+      for (auto &c : synth->channelState) c.pitchBend = 0, c.pressure = 0.f;
+      restSlide();
+      applyMpe();
+    }
+    bump();
+  }
+  // The controller's own MPE Configuration Message: RPN 6 on channel 1 (Lower Zone) or 16 (Upper Zone) says how many note
+  // channels it uses, 0 for none (MPE off). The page then shows what it asked for; with MPE Parameter Lock on, the
+  // settings stay. (The MPC sends none: it sets the parameters.) Left to itself, Surge would only switch MPE on or off.
+  bool mpeConfig(int raw, int ch, int n) {
+    auto &c = synth->channelState[ch];
+    if (c.nrpn_last || c.rpn[0] != 6 || c.rpn[1] != 0) return false;      // some other data entry
+    if (!mpeLock && (raw == 0 || raw == 15)) setMpe(n > 0, raw == 15, n > 0 ? clampi(n, 1, 15) : mpeChannels);
+    return true;
   }
   // a controller that announces its bend range (RPN 0, as the LinnStrument does) sets Surge's: show that one
   int mpeRange() {
+    if (loading) return mpeBend;
     float r = synth->storage.mpePitchBendRange;
     if (r >= 1.f) mpeBend = clampi((int)lroundf(r), 1, 96);
     return mpeBend;
   }
-  // The plugin's own MIDI port, "SurgeXXL MIDI In" (src/alsa_seq.h, from the mpc-mpe project). MPC gives a plugin on a
-  // track every note-on on channel 1, so MPE cannot arrive that way; a MIDI track whose output port is this one keeps
-  // each event's channel. Once the port has delivered anything, the track's own MIDI is ignored (no doubled notes).
+  // The plugin's own MIDI port, "SurgeXXL MIDI In" (src/alsa_seq.h, from the mpc-mpe project), for MPC software that gives
+  // a plugin every note-on on channel 1 (a track with MPE output, the newer way, gives each note its channel and needs
+  // no port): a MIDI track whose output port is this one keeps each event's channel. Once the port has delivered
+  // anything, the track's own MIDI is ignored (no doubled notes) until PANIC.
   // Auto Load (0.3.2): a patch chosen on the PATCH page (the buttons, CAT, or the PATCH knob) loads once the choice has
   // stopped changing for 0.3 s, so there is no LOAD press; stepping through the list does not load every stop.
   bool autoload = true;
   uint64_t autoloadAt = 0;              // the frame at which to load the browsed patch (0: none pending)
   void browsed() { if (autoload) autoloadAt = frames + 13230; }
+  // MPE Patches Only: the PATCH page's buttons and knob then stop at the patches of the MPE folders only
+  bool mpeOnly = false;
+  // Hold Notes On Load (Surge 1.4): the notes held while a patch loads go on in the new patch
+  bool holdNotes = false;
+  std::vector<std::pair<int, int>> lateOffs;   // (channel, key) let go while it loaded
   mpe::AlsaMidiPort port;
   bool portSeen = false;
   unsigned portMask = 0, trackMask = 0;     // the channels note-ons have arrived on, by each route
@@ -300,6 +378,9 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     makeOrders();
     lim.Init();
     for (int i = 0; i < P_COUNT; ++i) trigLast[i] = 0, trigAt[i] = 0;
+    for (int &k : fxPre) k = -1;
+    for (auto &sc : lfoPre)
+      for (int &k : sc) k = -1;
     sxxl::Diag::get().log("ready: %d patches, %d wavetables", numPatches(), (int)wtOrder.size());
     if (!getenv("SXXL_NO_MIDI_PORT")) port.open("SurgeXXL", true, false);
     sxxl::Diag::get().log("MIDI port: %s", port.isOpen() ? port.clientName() : "none (no ALSA sequencer here)");
@@ -334,76 +415,93 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
   // ---- patches ----
   void makeOrders() {
     auto &st = synth->storage;
-    patchOrder.clear();
-    for (int id : st.patchOrdering)
-      if (st.patch_list[id].category >= st.firstUserCategory) patchOrder.push_back(id);
-    for (int id : st.patchOrdering)
-      if (st.patch_list[id].category < st.firstUserCategory) patchOrder.push_back(id);
+    // The patches folder by folder, by name within one, as Surge's menus have them: the user's folders, then the
+    // factory's, then the third parties'. (Surge's patchOrdering is one alphabet over the whole library, in which the next
+    // folder was nearly always the next patch: CAT did nothing until 0.4.0.)
+    const int cats = (int)st.patch_category.size();
+    std::vector<int> rank(cats);
+    for (int i = 0; i < cats; ++i) {
+      int c = st.patchCategoryOrdering[i];
+      rank[c] = c >= st.firstUserCategory ? i - cats : i;
+    }
+    patchOrder = st.patchOrdering;
+    std::stable_sort(patchOrder.begin(), patchOrder.end(),
+                     [&](int a, int b) { return rank[st.patch_list[a].category] < rank[st.patch_list[b].category]; });
     wtOrder.clear();
     for (int id : st.wtOrdering)
       if (st.wt_list[id].category >= st.firstUserWTCategory) wtOrder.push_back(id);
     for (int id : st.wtOrdering)
       if (st.wt_list[id].category < st.firstUserWTCategory) wtOrder.push_back(id);
+    libIds.clear();
+    patchMpe.assign(st.patch_list.size(), 0);
+    for (int id = 0; id < (int)st.patch_list.size(); ++id) {
+      std::string rel = libRel(id);
+      if (!rel.empty()) libIds[rel] = id;
+      patchMpe[id] = mpeFolder(st.patch_category[st.patch_list[id].category].name);
+    }
     makePresets();
   }
   int numPatches() { return (int)patchOrder.size(); }
+  // The shipped library by file ("patches_factory/Leads/X.fxp"), which is what a project keeps of an untouched patch
+  std::unordered_map<std::string, int> libIds;
+  int libFind(const std::string &rel) {       // -1: not here, not under a newer name either
+    auto it = libIds.find(rel);
+    if (it != libIds.end()) return it->second;
+    for (auto &r : kPatchRenames)
+      if (rel == r[0] && (it = libIds.find(r[1])) != libIds.end()) return it->second;
+    return -1;
+  }
   // MPC's PRESET menu (VST programs, the "preset" parameter): entry 0 is the PATCH page's own sound; then groups, each a
-  // heading (id -1) followed by its patches in Surge's order: first the LinnStrument MPE folders (the 0.3.1 list, same
-  // order and positions, so projects saved with it keep their entry), then Surge's factory folders but Templates and
-  // Tutorials. tools/gen_params.py preset_count() counts the same.
-  struct Preset { int id; std::string name; };
+  // heading (id -1) followed by its patches. A project keeps the entry's number, so the entries and their order are
+  // fixed, whatever Surge's own list does (tools/presets.lock).
+  struct Preset {
+    int id;
+    const char *name;
+  };
   std::vector<Preset> presets;
   int prog = 0;                         // the entry the sound was loaded from (0: the PATCH page or a restored state)
   void makePresets() {
-    static const char kMpeRoot[] = "LinnStrument MPE";
-    auto &st = synth->storage;
     presets.clear();
-    presets.push_back({-1, "- Patch page -"});
-    typedef std::vector<std::pair<std::string, std::vector<int>>> Groups;   // folder name -> its patches, Surge's order
-    Groups mpe, factory;
-    auto add = [](Groups &g, const std::string &folder, int id) {
-      auto it = std::find_if(g.begin(), g.end(), [&](const auto &f) { return f.first == folder; });
-      if (it == g.end()) g.push_back({folder, {}}), it = g.end() - 1;
-      it->second.push_back(id);
-    };
-    for (int id : st.patchOrdering) {
-      int cat = st.patch_list[id].category;
-      if (cat >= st.firstUserCategory) continue;
-      std::string cn = st.patch_category[cat].name;
-      for (auto &c : cn) if (c == '\\') c = '/';
-      if (cat >= st.firstThirdPartyCategory) {
-        if (cn.compare(0, sizeof kMpeRoot - 1, kMpeRoot) != 0) continue;
-        size_t sl = cn.find_last_of('/');
-        add(mpe, sl == std::string::npos ? cn : cn.substr(sl + 1), id);
-      } else {
-        std::string top = cn.substr(0, cn.find('/'));
-        if (top == "Templates" || top == "Tutorials") continue;
-        add(factory, top, id);
-      }
-    }
-    auto emit = [&](Groups &g, const char *prefix) {
-      std::sort(g.begin(), g.end(), [](const auto &x, const auto &y) { return x.first < y.first; });
-      for (auto &f : g) {
-        presets.push_back({-1, std::string("== ") + prefix + f.first + " =="});
-        for (int id : f.second) presets.push_back({id, st.patch_list[id].name});
-      }
-    };
-    emit(mpe, "MPE: ");
-    emit(factory, "");
+    for (auto &d : kPresets) presets.push_back({d.file[0] ? libFind(d.file) : -1, d.name});
   }
   int presetOf(int id) {
     for (size_t i = 1; i < presets.size(); ++i)
       if (presets[i].id == id) return (int)i;
     return 0;
   }
+  int posOf(int id) {                         // the patch's place in the browse list; -1: none
+    for (int pos = 0; pos < numPatches(); ++pos)
+      if (patchOrder[pos] == id) return pos;
+    return -1;
+  }
   void selectPreset(int k) {
     if (k < 1 || k >= (int)presets.size() || presets[k].id < 0 || loading) return;   // 0 and the headings do nothing
-    for (int pos = 0; pos < numPatches(); ++pos)
-      if (patchOrder[pos] == presets[k].id) {
-        browse = pos;
-        loadBrowsed();
-        return;
-      }
+    int pos = posOf(presets[k].id);
+    if (pos < 0) return;
+    browse = pos;
+    loadBrowsed();
+  }
+  // MPE Patches Only: the folders called MPE ("LinnStrument MPE/Strings", "Exquis MPE/Keys", "Luna/MPE", "MPE", or one
+  // of the user's own)
+  std::vector<char> patchMpe;                 // by patch id
+  static bool mpeFolder(const std::string &n) {
+    for (size_t k = n.find("MPE"); k != std::string::npos; k = n.find("MPE", k + 3)) {
+      bool left = k == 0 || !isalnum((unsigned char)n[k - 1]);
+      bool right = k + 3 >= n.size() || !isalnum((unsigned char)n[k + 3]);
+      if (left && right) return true;
+    }
+    return false;
+  }
+  int seekPatch(int pos, int dir) {           // the first patch to show from pos on, in that direction; -1: none
+    for (; pos >= 0 && pos < numPatches(); pos += dir)
+      if (!mpeOnly || patchMpe[patchOrder[pos]]) return pos;
+    return -1;
+  }
+  void browseTo(int pos) {                    // -1: stay
+    if (pos < 0 || pos == browse) return;
+    browse = pos;
+    browsed();
+    bump();
   }
   int patchAt(int pos) {
     auto &o = patchOrder;
@@ -421,7 +519,10 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     if (id < 0 || loading) return;
     prog = presetOf(id);
     touched();
-    clearHeld();                                // the load stops every voice
+    lateOffs.clear();
+    if (!holdNotes) clearHeld();                // the load stops every voice
+    // a patch made for MPE switches MPE on, as a preset of the MPC's own MPE synths brings its setting: unless locked
+    if (patchMpe[id] && !mpeLock) setMpe(true, mpeZone, mpeChannels);
     loadedPath = synth->storage.patch_list[id].path.generic_string();
     loadedName = synth->storage.patch_list[id].name;
     joinLoader();
@@ -449,8 +550,14 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
   void loaderBody() {
     auto t0 = std::chrono::steady_clock::now();
     try {
-      synth->stopSound();
-      synth->loadPatch(loadId);
+      if (holdNotes) {                          // Surge's own way to load a patch at once, held notes included
+        synth->storage.retriggerHeldNotesOnPatchChange = true;
+        synth->patchid_queue = loadId;
+        synth->processAudioThreadOpsWhenAudioEngineUnavailable(true);
+      } else {
+        synth->stopSound();
+        synth->loadPatch(loadId);
+      }
       synth->storage.getPatch().isDirty = false;
     } catch (const std::exception &e) {
       sxxl::Diag::get().log("LOAD %d: exception %s", loadId, e.what());
@@ -470,24 +577,25 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     joinLoader();
     synth->patchChanged = false;
     afterPatchLoad();
+    for (auto &o : lateOffs) track(0x80, o.first, o.second, 0), synth->releaseNote(o.first, o.second, 0);
+    lateOffs.clear();
     libId = libRel(loadId).empty() ? -1 : loadId;      // a library patch, as loaded: a save can refer to its file
     libHash = paramHash();
   }
   void stepCategory(int dir) {
     int n = numPatches();
     if (n <= 0) return;
-    auto &pl = synth->storage.patch_list;
-    int cur = pl[patchAt(browse)].category, pos = browse;
+    auto cat = [&](int pos) { return synth->storage.patch_list[patchAt(pos)].category; };
+    int cur = cat(browse), pos = browse;
     if (dir > 0) {
-      while (pos < n - 1 && pl[patchAt(pos)].category == cur) ++pos;
+      while (pos < n - 1 && cat(pos) == cur) ++pos;
+      pos = seekPatch(pos, 1);
     } else {
-      while (pos > 0 && pl[patchAt(pos)].category == cur) --pos;       // into the category before
-      int c = pl[patchAt(pos)].category;
-      while (pos > 0 && pl[patchAt(pos - 1)].category == c) --pos;     // its first patch
+      while (pos > 0 && cat(pos) == cur) --pos;                  // into the category before
+      pos = seekPatch(pos, -1);
+      while (pos > 0 && cat(pos - 1) == cat(pos)) --pos;         // its first patch
     }
-    browse = pos;
-    browsed();
-    bump();
+    browseTo(pos);
   }
   void savePatch() {
     fs::path dir = fs::path(userDir) / "Patches" / "SurgeXXL";
@@ -528,7 +636,10 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     }
     modSlot = 0;
     learn = false;
-    applyMpe();                         // a patch load never changes the MPE setting
+    for (int &k : fxPre) k = -1;        // which of Surge's FX and LFO presets a patch started from is not known
+    for (auto &sc : lfoPre)
+      for (int &k : sc) k = -1;
+    applyMpe();                         // the MPE settings are the instance's, not the patch's
     bump();
   }
 
@@ -559,8 +670,95 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     auto &o = wtOrder;
     if (o.empty()) return;          // any oscillator keeps a table (Surge loads it whatever the type); it sounds once
                                     // the type is Wavetable or Window
-    oscData().wt.queue_id = o[clampi(pos, 0, (int)o.size() - 1)];
+    int id = o[clampi(pos, 0, (int)o.size() - 1)];
+    wtError.clear();
+    for (auto it = wtJobs.begin(); it != wtJobs.end();)          // a script still being worked out is out of date now
+      it = it->scene == scene() && it->osc == osc ? wtJobs.erase(it) : it + 1;
+    if (synth->storage.wt_list[id].path.extension() == ".wtscript") wtScript(id);
+    else oscData().wt.queue_id = id;
     bump();
+  }
+  // Scripted wavetables (.wtscript, Surge 1.4): a Lua script that computes the table, which takes a while. Surge leaves
+  // them to its desktop editor, which hands them to a generator thread of the engine; so does this. The generator builds
+  // a table of its own (written straight into the oscillator, as the editor has it, it could free what the audio is
+  // reading), and render() copies it into the oscillator between two blocks.
+  struct WtJob {
+    std::future<Surge::WavetableScript::WtGenJobResponse> done;
+    int scene, osc, id;
+    uint64_t token;                       // Surge's: changes when something else replaces the oscillator's table
+  };
+  std::vector<WtJob> wtJobs;
+  std::string wtError;                    // why the last script made no table
+  // The generator's thread starts with its first job, and a thread takes over its starter's priority, which may be the
+  // audio's. So the job is handed over from a thread of ordinary priority.
+  static void ordinaryPriority(std::function<void()> f) {
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    sched_param sp{};
+    pthread_attr_setinheritsched(&at, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&at, SCHED_OTHER);
+    pthread_attr_setschedparam(&at, &sp);
+    pthread_t t;
+    auto body = [](void *a) -> void * {
+      (*(std::function<void()> *)a)();
+      return nullptr;
+    };
+    if (pthread_create(&t, &at, body, &f) == 0) pthread_join(t, nullptr);
+    else f();
+    pthread_attr_destroy(&at);
+  }
+  void wtScript(int id) {
+    namespace WS = Surge::WavetableScript;
+    auto &st = synth->storage;
+    auto &od = oscData();
+    if (!WS::LuaWTEvaluator::loadWtscriptMetadata(st.wt_list[id].path, &st, &od, &wtError)) {
+      sxxl::Diag::get().log("wavetable script %s: %s", st.wt_list[id].name.c_str(), wtError.c_str());
+      return;
+    }
+    {   // another table still on its way to this oscillator is out of date too
+      std::lock_guard<std::mutex> g(st.waveTableDataMutex);
+      st.wtGenPublishToken[scene() * n_oscs + osc]++;
+    }
+    od.wt.queue_id = -1;
+    od.wt.queue_filename = "";
+    auto req = WS::makeLiveGenerateRequest(&st, scene(), osc);
+    WtJob job{{}, scene(), osc, id, req.publishToken};
+    req.generateTarget = nullptr;                                // a table of its own (above)
+    req.supersedable = true;
+    ordinaryPriority([&] { job.done = st.wtGenService->submit(std::move(req)); });
+    od.wt.current_id = id;
+    od.wavetable_display_name = st.wt_list[id].name;
+    wtJobs.push_back(std::move(job));
+  }
+  bool wtBusy() {
+    for (auto &j : wtJobs)
+      if (j.scene == scene() && j.osc == osc) return true;
+    return false;
+  }
+  void pollWtJobs() {                      // the audio thread, between two blocks
+    for (auto it = wtJobs.begin(); it != wtJobs.end();) {
+      if (it->done.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        ++it;
+        continue;
+      }
+      auto r = it->done.get();
+      auto &st = synth->storage;
+      auto &od = patch().scene[it->scene].osc[it->osc];
+      std::lock_guard<std::mutex> g(st.waveTableDataMutex);
+      if (st.wtGenPublishToken[it->scene * n_oscs + it->osc] == it->token) {
+        if (r.ok && r.exportOut) {
+          od.wt.Copy(r.exportOut.get());
+          od.wt.current_id = it->id;
+          od.wt.refresh_display = true;
+          touched();
+        } else {
+          wtError = r.error;
+          sxxl::Diag::get().log("wavetable script: %s", r.error.c_str());
+        }
+        bump();
+      }
+      it = wtJobs.erase(it);
+    }
   }
   void wtStepFolder(int dir) {
     auto &st = synth->storage;
@@ -642,12 +840,331 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     bump();
   }
 
+  // ---- OPTIONS: a control's right-click menu in Surge's desktop editor (SurgeGUIEditorValueCallbacks.cpp) ----
+  // for one control at a time, optParam: the last one moved, or the next with < >. Up to four switches, whose names
+  // depend on the control's type, and a list of modes (Surge's "deform type").
+  enum { OPT_SYNC, OPT_RANGE, OPT_ABS, OPT_ON, OPT_KINDS };
+  Parameter *optParam = nullptr;
+  std::vector<int> selfChanged;           // parameters for the wrapper to read again (mpc_engine_changed)
+
+  // The switch's name and state for this control; set 0 / 1 changes it. False: the control has no such option.
+  bool optSwitch(Parameter *p, int kind, std::string *name = nullptr, bool *on = nullptr, int set = -1) {
+    if (!p || p->ctrltype == ct_none) return false;
+    const bool porta = p->has_portaoptions();
+    bool *flag = nullptr;
+    bool inverted = false;                // "Enabled" shows what Surge keeps as "deactivated"
+    std::string t;
+    switch (kind) {
+      case OPT_SYNC:
+        if (!p->can_temposync()) return false;
+        flag = &p->temposync, t = "Tempo Sync";
+        break;
+      case OPT_RANGE:
+        if (porta) {
+          flag = &p->porta_constrate, t = "Constant Rate";
+          break;
+        }
+        if (!p->can_extend_range() || (p->ctrltype == ct_fmratio && p->absolute)) return false;
+        flag = &p->extend_range, t = "Extend Range";
+        switch (p->ctrltype) {
+          case ct_reson_res_extendable: t = "Modulation Into Self-Oscillation"; break;
+          case ct_freq_audible_with_tunability:
+          case ct_freq_audible_very_low_minval:
+            if (synth->storage.tuningApplicationMode != SurgeStorage::RETUNE_ALL) return false;
+            t = "Apply Tuning To Cutoff";
+            break;
+          case ct_pitch_extendable_very_low_minval: t = "Absolute"; break;
+          case ct_percent_oscdrift: t = "Random Initial Drift Phase"; break;
+          case ct_twist_aux_mix: t = "Pan Main And Aux"; break;
+          case ct_countedset_percent_extendable:
+          case ct_countedset_percent_extendable_wtdeform: t = "Continuous Morph"; break;
+          case ct_lfophaseshuffle: {
+            int l = p->ctrlgroup_entry - ms_lfo1;
+            if (p->scene < 1 || l < 0 || l >= n_lfos || patch().scene[p->scene - 1].lfo[l].shape.val.i != lt_stepseq)
+              return false;
+            break;
+          }
+          default: break;
+        }
+        break;
+      case OPT_ABS:
+        if (porta) {
+          flag = &p->porta_gliss, t = "Glissando";
+          break;
+        }
+        if (!p->can_be_absolute()) return false;
+        flag = &p->absolute, t = "Absolute";
+        break;
+      case OPT_ON: {
+        if (porta) {
+          flag = &p->porta_retrigger, t = "Retrigger At Scale Degrees";
+          break;
+        }
+        Parameter *q = p->get_primary_deactivation_driver();       // some controls share another one's switch
+        if (!q && !p->can_deactivate()) return false;
+        if (!q) q = p;
+        flag = &q->deactivated;
+        if (q->ctrltype == ct_envtime_linkable_delay) t = "Link To Left Channel";
+        else if (q->ctrltype == ct_amplitude_clipper) t = std::string("Mute Scene ") + (char)('A' + clampi(p->scene - 1, 0, 1));
+        else t = "Enabled", inverted = true;
+        break;
+      }
+      default: return false;
+    }
+    if (set >= 0) {
+      bool v = (set != 0) != inverted;
+      if (flag == &p->extend_range) p->set_extend_range(v);
+      else *flag = v;
+      if (kind == OPT_SYNC && v) p->bound_value();                 // onto the nearest note value
+      if (kind == OPT_ABS && p->ctrltype == ct_fmratio) {          // the control is called after what it means
+        std::string nm = p->get_name();
+        if (nm.size() > 1) p->set_name((std::string("M") + nm[1] + (v ? " Frequency" : " Ratio")).c_str());
+      }
+      patch().isDirty = true;
+    }
+    if (name) *name = t;
+    if (on) *on = *flag != inverted;
+    return true;
+  }
+
+  struct Modes {
+    const char *title = "";
+    std::vector<std::pair<int, std::string>> list;                 // the bits, and what Surge calls them
+    int mask = ~0;                                                 // the bits this list is about
+  };
+  bool optModes(Parameter *p, Modes &m) {
+    if (!p || p->ctrltype == ct_none) return false;
+    auto &L = m.list;
+    if (p->has_portaoptions()) {
+      m.title = "CURVE";
+      L = {{-1, "Logarithmic"}, {0, "Linear"}, {1, "Exponential"}};
+      return true;
+    }
+    if (!p->has_deformoptions()) return false;
+    switch (p->ctrltype) {
+      case ct_syncpitch_deformable: m.title = "MODE", L = {{0, "Normal"}, {1, "Economy Mode"}}; break;
+      case ct_freq_hpf:
+        m.title = "SLOPE";
+        for (int i = 0; i < SurgeSynthesizer::n_hpBQ; ++i) L.push_back({i, std::to_string(12 * (i + 1)) + " dB/oct"});
+        break;
+      case ct_lfodeform: {
+        int l = p->ctrlgroup_entry - ms_lfo1;
+        if (p->scene < 1 || l < 0 || l >= n_lfos) return false;
+        int shape = clampi(patch().scene[p->scene - 1].lfo[l].shape.val.i, 0, n_lfo_types - 1);
+        m.title = "DEFORM";
+        for (int i = 0; i < lt_num_deforms[shape]; ++i) L.push_back({i, "Type " + std::to_string(i + 1)});
+        break;
+      }
+      case ct_lfotrigmode:                                         // voice LFOs start with every note anyway
+        if (p->ctrlgroup_entry < ms_slfo1 || p->ctrlgroup_entry > ms_slfo6) return false;
+        m.title = "SCENE LFO", L = {{lrm_first_note_only, "First Note Only"}, {lrm_every_new_note, "Retrigger On New Note"}};
+        break;
+      case ct_alias_mask: m.title = "RAMP", L = {{0, "Masked Above Threshold"}, {1, "Not Masked Above Threshold"}}; break;
+      case ct_tape_drive: m.title = "PRECISION", L = {{0, "Normal"}, {1, "Medium"}, {2, "High"}, {3, "Very High"}}; break;
+      case ct_envtime_delay_line_mode:
+      case ct_envtime_linkable_delay: m.title = "DELAY LINE", L = {{1, "Clean"}, {0, "Tape"}}; break;
+      case ct_dly_fb_clippingmodes:
+        m.title = "LIMITING";
+        L = {{0, "Disabled (DANGER!)"}, {1, "Soft Clip (cubic)"}, {2, "Soft Clip (tanh)"}, {3, "Hard Clip at 0 dBFS"},
+             {4, "Hard Clip at +18 dBFS"}};
+        break;
+      case ct_percent_with_string_deform_hook: {
+        typedef StringOscillator S;
+        m.title = "OVERSAMPLING, INTERPOLATION";
+        m.mask = S::os_all | S::interp_all;
+        const std::pair<int, const char *> over[] = {{S::os_onex, "1x, "}, {S::os_twox, "2x, "}},
+                                           inter[] = {{S::interp_zoh, "Zero Order Hold"}, {S::interp_lin, "Linear"},
+                                                      {S::interp_sinc, "Sinc"}};
+        for (auto &o : over)
+          for (auto &q : inter) L.push_back({o.first | q.first, std::string(o.second) + q.second});
+        break;
+      }
+      case ct_percent_bipolar_with_string_filter_hook: {
+        typedef StringOscillator S;
+        m.title = "STIFFNESS FILTER";
+        m.mask = S::filter_all;
+        L = {{S::filter_fixed, "Static"}, {S::filter_keytrack, "Keytracked"},
+             {S::filter_compensate, "Keytracked, Pitch Compensated"}};
+        break;
+      }
+      case ct_noise_color: {                                       // bit 0: channels (heard in the Wide config only), bit 1: type
+        m.title = "NOISE GENERATOR";
+        bool wide = p->scene > 0 && patch().scene[p->scene - 1].filterblock_configuration.val.i == fc_wide;
+        const int tilt = TILT << 1;
+        if (wide) L = {{STEREO, "Stereo, Legacy"}, {MONO, "Mono, Legacy"}, {STEREO | tilt, "Stereo, Tilt Filter"},
+                       {MONO | tilt, "Mono, Tilt Filter"}};
+        else m.mask = tilt, L = {{0, "Legacy (before 1.4)"}, {tilt, "Tilt Filter"}};
+        break;
+      }
+      case ct_amplitude_ringmod:
+        m.title = "COMBINATOR MODE";
+        for (int i = 0; i < n_cxm_modes; ++i)
+          L.push_back({i, (i <= cxm_cxor43_0 ? "" : i < cxm_cxor93_0 ? "4 Gradients: " : "9 Gradients: ") +
+                              std::string(combinator_mode_names[i])});
+        break;
+      case ct_bonsai_bass_boost: m.title = "ROUTING", L = {{1, "Mono"}, {0, "Stereo"}}; break;
+      case ct_osccount_or_playcount:
+        if (!Surge::Oscillator::wavetableIsSample(p)) return false;
+        m.title = "MODE", L = {{0, "Unison Voices"}, {1, "Sample Loop Count"}};
+        break;
+      case ct_osc_feedback_negative: m.title = "FEEDBACK TYPE", L = {{0, "Surge"}, {1, "Vintage FM"}}; break;
+      case ct_envtime_deformable: m.title = "RELEASE", L = {{0, "Normal"}, {1, "Freeze At Sustain Level"}}; break;
+      case ct_countedset_percent_extendable_wtdeform: m.title = "MORPH", L = {{0, "Legacy (before 1.4)"}, {1, "Surge 1.4"}}; break;
+      case ct_modern_trimix: {                                     // the Modern oscillator's third wave, and its sub-oscillator
+        typedef ModernOscillator M;
+        m.title = "WAVE, SUB-OSCILLATOR";
+        const int sub = M::mo_subone, noSync = M::mo_subskipsync, two = M::mo_subdowntwo;
+        const std::pair<int, const char *> wave[] = {{M::momt_triangle, "Triangle"}, {M::momt_square, "Square"},
+                                                     {M::momt_sine, "Sine"}},
+                                           subs[] = {{0, ""}, {sub, ", Sub"}, {sub | two, ", Sub -2 Oct"},
+                                                     {sub | noSync, ", Sub No Sync"},
+                                                     {sub | two | noSync, ", Sub -2 Oct No Sync"}};
+        for (auto &w : wave)
+          for (auto &q : subs) L.push_back({w.first | q.first, std::string(w.second) + q.second});
+        break;
+      }
+      default: return false;
+    }
+    return L.size() > 1;
+  }
+  // a delay's two times are linked by the right one's switch: they then share the left one's mode
+  void delayPair(Parameter *p, Parameter *&owner, Parameter *&mirror) {
+    owner = p, mirror = nullptr;
+    auto &all = patch().param_ptr;
+    if (p->ctrltype == ct_envtime_linkable_delay && p->deactivated && p->id > 0 &&
+        all[p->id - 1]->ctrltype == ct_envtime_delay_line_mode)
+      owner = all[p->id - 1], mirror = p;
+    else if (p->ctrltype == ct_envtime_delay_line_mode && p->id + 1 < (int)all.size() &&
+             all[p->id + 1]->ctrltype == ct_envtime_linkable_delay && all[p->id + 1]->deactivated)
+      mirror = all[p->id + 1];
+  }
+  int optModeAt(Parameter *p, const Modes &m) {                    // the mode it has, as a place in the list
+    Parameter *owner, *mirror;
+    delayPair(p, owner, mirror);
+    int v = p->has_portaoptions() ? p->porta_curve : (owner->deform_type & m.mask);
+    for (size_t i = 0; i < m.list.size(); ++i)
+      if (m.list[i].first == v) return (int)i;
+    return 0;
+  }
+  void optSetMode(int at) {
+    Modes m;
+    if (!optModes(optParam, m)) return;
+    int v = m.list[clampi(at, 0, (int)m.list.size() - 1)].first;
+    if (optParam->has_portaoptions()) {
+      optParam->porta_curve = v;
+    } else {
+      Parameter *owner, *mirror;
+      delayPair(optParam, owner, mirror);
+      for (Parameter *p : {owner, mirror})
+        if (p) p->deform_type = m.mask == ~0 ? v : ((p->deform_type & ~m.mask) | v);
+    }
+    patch().isDirty = true;
+    bump();
+  }
+  bool hasOptions(Parameter *p) {
+    for (int k = 0; k < OPT_KINDS; ++k)
+      if (optSwitch(p, k)) return true;
+    Modes m;
+    return optModes(p, m);
+  }
+  void optPick(Parameter *p) {
+    if (p == optParam) return;
+    optParam = p;
+    for (int i : {P_OPT_SYNC, P_OPT_RANGE, P_OPT_ABS, P_OPT_ON, P_OPT_MODE}) selfChanged.push_back(i);
+  }
+  void optStep(int dir) {                                          // among the controls the pages show now
+    std::vector<Parameter *> all;
+    for (auto &k : kKeys) {
+      if (k.bind == B_ENGINE) continue;
+      Parameter *p = resolve(k);
+      if (p && std::find(all.begin(), all.end(), p) == all.end() && hasOptions(p)) all.push_back(p);
+    }
+    if (all.empty()) return;
+    auto it = std::find(all.begin(), all.end(), optParam);
+    int n = (int)all.size(), at = it == all.end() ? (dir > 0 ? -1 : 0) : (int)(it - all.begin());
+    optPick(all[((at + dir) % n + n) % n]);
+    bump();
+  }
+
+  // ---- Surge's own presets for an FX slot and for an LFO ----
+  int fxPre[n_fx_slots];                  // the last one taken, a place in the list for the slot's FX type (-1: none)
+  int fxPreType[n_fx_slots] = {};         // which type that was: another type starts its own list from the top
+  int fxPreAt(int s) { return fxPreType[s] == patch().fx[s].type.val.i ? fxPre[s] : -1; }
+  int lfoPre[n_scenes][n_lfos];           // the same, a place in lfoPresets
+  struct LfoPreset {
+    std::string folder, name;
+    fs::path path;
+  };
+  std::vector<LfoPreset> lfoPresets;      // read when first asked for: Surge's, then the user's
+
+  void fxPresetStep(int dir) {
+    int s = fxSlot();
+    auto list = synth->storage.fxUserPreset->getPresetsForSingleType(patch().fx[s].type.val.i);
+    if (list.empty()) return;
+    int at = fxPreAt(s), k = at < 0 ? (dir > 0 ? 0 : (int)list.size() - 1) : clampi(at + dir, 0, (int)list.size() - 1);
+    if (k == at) return;
+    fxPre[s] = k;
+    fxPreType[s] = patch().fx[s].type.val.i;
+    synth->storage.fxUserPreset->loadPresetOnto(list[k], &synth->storage, &synth->fxsync[s]);
+    synth->fx_reload[s] = true;           // Surge takes it from fxsync with the next block
+    synth->load_fx_needed = true;
+    patch().isDirty = true;
+    bump();
+  }
+  std::string fxPresetName() {
+    int s = fxSlot(), type = patch().fx[s].type.val.i;
+    if (type == fxt_off) return "-";
+    auto list = synth->storage.fxUserPreset->getPresetsForSingleType(type);
+    int at = fxPreAt(s);
+    if (at >= 0 && at < (int)list.size()) return list[at].name;
+    return list.empty() ? "No presets" : std::to_string(list.size()) + " presets";
+  }
+  void lfoPresetStep(int dir, bool folder) {
+    namespace SS = Surge::Storage;
+    auto &st = synth->storage;
+    if (lfoPresets.empty())
+      for (auto mode : {SS::ModulatorPreset::PresetScanMode::FactoryOnly, SS::ModulatorPreset::PresetScanMode::UserOnly})
+        for (auto &c : st.modulatorPreset->getPresets(&st, mode))
+          for (auto &q : c.presets) lfoPresets.push_back({c.path, q.name, q.path});
+    int n = (int)lfoPresets.size(), &at = lfoPre[scene()][lfoIndex()];
+    if (!n) return;
+    int k = at < 0 ? (dir > 0 ? 0 : n - 1) : clampi(at + dir, 0, n - 1);
+    if (folder && at >= 0) {
+      auto dirOf = [&](int i) -> const std::string & { return lfoPresets[i].folder; };
+      k = at;
+      if (dir > 0) {
+        while (k < n - 1 && dirOf(k) == dirOf(at)) ++k;
+      } else {
+        while (k > 0 && dirOf(k) == dirOf(at)) --k;
+        while (k > 0 && dirOf(k - 1) == dirOf(k)) --k;
+      }
+    }
+    if (k == at) return;
+    at = k;
+    st.modulatorPreset->loadPresetFrom(lfoPresets[k].path, &st, scene(), lfoIndex());
+    // as Surge's editor: a formula finds none of what the one before kept (its "Euclidean Rhythm" fails on it). The one
+    // before may then fail in a note that still sounds, and Surge never runs a script again that failed: so forget that
+    if (patch().scene[scene()].lfo[lfoIndex()].shape.val.i == lt_formula) {
+      Surge::Formula::requestSharedDataWipe(&st);
+      st.formulaGlobalData->knownBadFunctions.clear();
+    }
+    patch().isDirty = true;
+    bump();
+  }
+  std::string lfoPresetName() {
+    int at = lfoPre[scene()][lfoIndex()];
+    if (at < 0 || at >= (int)lfoPresets.size()) return "-";
+    return lfoPresets[at].folder + ": " + lfoPresets[at].name;
+  }
+
   // ---- triggers ----
   static bool isTrigger(int i) {
     switch (i) {
       case P_WT_PREV: case P_WT_NEXT: case P_WT_CAT_PREV: case P_WT_CAT_NEXT: case P_WT_RESCAN:
       case P_PATCH_PREV: case P_PATCH_NEXT: case P_CAT_PREV: case P_CAT_NEXT: case P_PATCH_LOAD: case P_PATCH_SAVE:
       case P_PANIC: case P_MOD_LEARN: case P_MOD_CLEAR:
+      case P_FXPRE_PREV: case P_FXPRE_NEXT: case P_LFOPRE_PREV: case P_LFOPRE_NEXT: case P_LFOPRE_CAT_PREV:
+      case P_LFOPRE_CAT_NEXT: case P_OPT_PREV: case P_OPT_NEXT: case P_OPT_MODE_PREV: case P_OPT_MODE_NEXT:
         return true;
       default:
         return false;
@@ -668,13 +1185,33 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       case P_WT_CAT_PREV: wtStepFolder(-1); break;
       case P_WT_CAT_NEXT: wtStepFolder(1); break;
       case P_WT_RESCAN: wtRescan(); break;
-      case P_PATCH_PREV: browse = clampi(browse - 1, 0, numPatches() - 1); browsed(); bump(); break;
-      case P_PATCH_NEXT: browse = clampi(browse + 1, 0, numPatches() - 1); browsed(); bump(); break;
+      case P_PATCH_PREV: browseTo(seekPatch(browse - 1, -1)); break;
+      case P_PATCH_NEXT: browseTo(seekPatch(browse + 1, 1)); break;
       case P_CAT_PREV: stepCategory(-1); break;
       case P_CAT_NEXT: stepCategory(1); break;
       case P_PATCH_LOAD: loadBrowsed(); break;
       case P_PATCH_SAVE: savePatch(); break;
-      case P_PANIC: synth->allNotesOff(); clearHeld(); break;
+      case P_PANIC:                    // every note off; and the track's own MIDI counts again (the port has to earn it back)
+        synth->allNotesOff();
+        clearHeld();
+        portSeen = false;
+        portMask = trackMask = 0;
+        bump();
+        break;
+      case P_FXPRE_PREV: fxPresetStep(-1); break;
+      case P_FXPRE_NEXT: fxPresetStep(1); break;
+      case P_LFOPRE_PREV: lfoPresetStep(-1, false); break;
+      case P_LFOPRE_NEXT: lfoPresetStep(1, false); break;
+      case P_LFOPRE_CAT_PREV: lfoPresetStep(-1, true); break;
+      case P_LFOPRE_CAT_NEXT: lfoPresetStep(1, true); break;
+      case P_OPT_PREV: optStep(-1); break;
+      case P_OPT_NEXT: optStep(1); break;
+      case P_OPT_MODE_PREV:
+      case P_OPT_MODE_NEXT: {
+        Modes m;
+        if (optModes(optParam, m)) optSetMode(optModeAt(optParam, m) + (i == P_OPT_MODE_NEXT ? 1 : -1));
+        break;
+      }
       case P_MOD_LEARN: learn = !learn; modMsg = learn ? "Touch a control to modulate" : ""; bump(); break;
       case P_MOD_CLEAR: {
         ModSlot m;
@@ -685,6 +1222,13 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       default: break;
     }
   }
+
+  static int optionOf(const KeyDef &k, Parameter *p, bool &listed) {     // the option that stands for Surge's value
+    for (int j = k.nvals - 1; j >= 0; --j)
+      if (k.vals[j] == p->val.i) return listed = true, j;
+    return listed = false, 0;
+  }
+  static int rangeOf(const KeyDef &k, Parameter *p) { return clampi(p->val.i, (int)k.lo, (int)k.hi); }
 
   // ---- set ----
   void set(const char *key, const char *val) {
@@ -714,13 +1258,14 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       volatile int *z = nullptr;
       *z = 1;
     }
+    const bool mpeKey = !strncmp(key, "mpe", 3);
     finishLoad(false);
-    if (loading) return;                       // the load owns the synth (a Q-Link moved meanwhile is dropped)
+    if (loading && !mpeKey) return;            // the load owns the synth (a Q-Link moved meanwhile is dropped)
     {   // everything but these can change the patch (the state's patch part must then be built again)
       static const char *const kUiOnly[] = {"osc_sel", "lfo_sel", "fx_sel", "mod_slot", "patch", "patch_prev",
-                                            "patch_next", "cat_prev", "cat_next", "autoload", "mpe", "mpe_bend",
-                                            "preset", "panic", "display_rev"};
-      bool ui = false;
+                                            "patch_next", "cat_prev", "cat_next", "autoload", "hold_notes", "opt_prev",
+                                            "opt_next", "preset", "panic", "display_rev"};
+      bool ui = mpeKey;
       for (const char *u : kUiOnly) ui = ui || !strcmp(key, u);
       if (!ui) touched();
     }
@@ -736,15 +1281,22 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       if (learn && i != P_SCENE) {
         learnTarget(p);
       }
+      if (p != optParam && hasOptions(p)) optPick(p);
+      // The lists of 0.1.0 (f1_type, f1_subtype, fx_type ...) cannot show what Surge 1.4 added, and then read as some
+      // other value; the host sending that same value back must not change the sound.
       switch (k.bind) {
         case B_CONT: synth->setParameter01(synth->idForParameter(p), clampf(v, 0.f, 1.f), false, false); break;
         case B_INT: {
           int idx = clampi((int)lroundf(v), 0, k.nvals - 1);
+          bool listed;
+          if (optionOf(k, p, listed) == idx && !listed) break;
           setInt(p, k.vals[idx]);
           break;
         }
         case B_BOOL: setInt(p, v >= 0.5f); break;
-        case B_INTR: setInt(p, (int)lroundf(v)); break;
+        case B_INTR:
+          if ((int)lroundf(v) != rangeOf(k, p)) setInt(p, (int)lroundf(v));
+          break;
         default: break;
       }
       if (k.bind != B_CONT) bump();     // types, modes and the scene change what the pages show
@@ -755,19 +1307,40 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       case P_LFO_SEL: lfo = clampi((int)lroundf(v), 0, 5); bump(); break;
       case P_FX_SEL: fxPos = clampi((int)lroundf(v), 0, n_fx_slots - 1); bump(); break;
       case P_WT: wtSelectPos((int)lroundf(v)); break;
-      case P_PATCH: browse = clampi((int)lroundf(v), 0, std::max(0, numPatches() - 1)); browsed(); bump(); break;
-      case P_AUTOLOAD: autoload = v >= 0.5f; if (!autoload) autoloadAt = 0; bump(); break;
-      case P_MPE: {
-        bool on = v >= 0.5f;
-        if (on != mpe) {
-          synth->allNotesOff();         // voices started in the other mode would keep the wrong channel handling
-          mpe = on;
-          applyMpe();
-          bump();
-        }
+      case P_PATCH: {
+        int to = clampi((int)lroundf(v), 0, std::max(0, numPatches() - 1)), dir = to < browse ? -1 : 1;
+        int pos = seekPatch(to, dir);                    // (MPE Patches Only: on to the next one that way, else back)
+        browseTo(pos >= 0 ? pos : seekPatch(to, -dir));
         break;
       }
-      case P_MPE_BEND: mpeBend = clampi((int)lroundf(v), 1, 96); applyMpe(); break;
+      case P_AUTOLOAD: autoload = v >= 0.5f; if (!autoload) autoloadAt = 0; bump(); break;
+      case P_MPE: setMpe(v >= 0.5f, mpeZone, mpeChannels); break;
+      case P_MPE_BEND:
+        mpeBend = clampi((int)lroundf(v), 1, 96);
+        if (!loading) applyMpe();
+        break;
+      case P_MPE_ZONE: setMpe(mpe, v >= 0.5f, mpeChannels); break;
+      case P_MPE_CHANNELS: setMpe(mpe, mpeZone, clampi((int)lroundf(v), 1, 15)); break;
+      case P_MPE_LOCK: mpeLock = v >= 0.5f; bump(); break;
+      case P_MPE_PERF_LOCK: mpePerfLock = v >= 0.5f; bump(); break;
+      case P_MPE_PRESS_ON: mpePress = v >= 0.5f; bump(); break;
+      case P_MPE_SLIDE_ON:
+        mpeSlide = v >= 0.5f;
+        if (!mpeSlide && !loading) restSlide();
+        bump();
+        break;
+      case P_MPE_TIMBRE:
+        mpeUni = v >= 0.5f;
+        if (!loading) restSlide(), applyMpe();
+        bump();
+        break;
+      case P_MPE_ONLY: mpeOnly = v >= 0.5f; bump(); break;
+      case P_HOLD_NOTES: holdNotes = v >= 0.5f; bump(); break;
+      case P_OPT_SYNC: optSwitch(optParam, OPT_SYNC, nullptr, nullptr, v >= 0.5f); bump(); break;
+      case P_OPT_RANGE: optSwitch(optParam, OPT_RANGE, nullptr, nullptr, v >= 0.5f); bump(); break;
+      case P_OPT_ABS: optSwitch(optParam, OPT_ABS, nullptr, nullptr, v >= 0.5f); bump(); break;
+      case P_OPT_ON: optSwitch(optParam, OPT_ON, nullptr, nullptr, v >= 0.5f); bump(); break;
+      case P_OPT_MODE: optSetMode((int)lroundf(v) - 1); break;
       case P_PRESET: selectPreset((int)lroundf(v)); break;
       case P_FX_ON: {
         int bit = 1 << fxSlot();
@@ -817,6 +1390,14 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
   }
 
   // ---- get ----
+  // Tri-pole's subtypes, "High -> Low -> High, Second", as "H-L-H 2nd", to fit beside the knob
+  static std::string shortSubtype(std::string t) {
+    if (t.find(" -> ") == std::string::npos) return t;
+    const char *words[][2] = {{" -> ", "-"}, {"High", "H"}, {"Low", "L"}, {", First", " 1st"}, {", Second", " 2nd"}, {", Third", " 3rd"}};
+    for (auto &w : words)
+      for (size_t k; (k = t.find(w[0])) != std::string::npos;) t.replace(k, strlen(w[0]), w[1]);
+    return t;
+  }
   int put(char *buf, int len, const std::string &s) { return snprintf(buf, len, "%s", s.c_str()) > 0 ? (int)strlen(buf) : 1; }
 
   int get(const char *key, char *buf, int len) {
@@ -834,6 +1415,7 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     finishLoad(false);
     if (loading) {                             // the last answers, until the load is done
       if (!strncmp(key, "patch_name", 10)) return put(buf, len, "Loading...");
+      if (!strncmp(key, "mpe", 3) && strncmp(key, "mpe_status", 10)) return getNow(key, buf, len);   // the plugin's own
       auto c = textCache.find(key);
       return c == textCache.end() ? 0 : put(buf, len, c->second);
     }
@@ -870,6 +1452,19 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     if (!strcmp(key, "test_held")) return snprintf(buf, len, "%d %d", heldCount(), synth->getNonReleasedVoices(0) + synth->getNonReleasedVoices(1));
     if (!strcmp(key, "test_num_patches")) return snprintf(buf, len, "%d", numPatches());
     if (!strcmp(key, "test_num_wt")) return snprintf(buf, len, "%d", (int)wtOrder.size());
+    if (!strcmp(key, "test_wt_size")) return snprintf(buf, len, "%d x %d", oscData().wt.n_tables, oscData().wt.size);
+    if (!strncmp(key, "test_lib:", 9)) return snprintf(buf, len, "%d", libFind(key + 9));
+    if (!strcmp(key, "test_presets_missing") || !strcmp(key, "test_mpe_unlisted")) {   // the drop-down against the library
+      std::string o;
+      if (key[5] == 'p') {
+        for (auto &d : kPresets)
+          if (d.file[0] && libFind(d.file) < 0) o += std::string(d.file) + "; ";
+      } else {
+        for (int id = 0; id < (int)patchMpe.size(); ++id)
+          if (patchMpe[id] && !libRel(id).empty() && !presetOf(id)) o += libRel(id) + "; ";
+      }
+      return put(buf, len, o);
+    }
     std::string k(key);
     bool disp = false;
     if (k.size() > 8 && k.compare(k.size() - 8, 8, "_display") == 0) {
@@ -887,18 +1482,21 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
         if (p->ctrltype == ct_none) return put(buf, len, " ");
         char t[256];
         synth->getParameterDisplay(synth->idForParameter(p), t);
-        return put(buf, len, t);
+        std::string o = i == P_F1_SUB || i == P_F2_SUB ? shortSubtype(t) : std::string(t);
+        if ((i >= P_OSC_P1 && i <= P_OSC_P7) || i == P_F1_ENV || i == P_F2_ENV) {   // narrow sliders: "12.00 st"
+          size_t k = o.find(" semitones");
+          if (k != std::string::npos) o.replace(k, 10, " st");
+        }
+        return put(buf, len, o);
       }
       switch (kd.bind) {
         case B_CONT: return snprintf(buf, len, "%.6f", p->get_value_f01());
         case B_INT: {
-          int best = 0;
-          for (int j = 0; j < kd.nvals; ++j)
-            if (kd.vals[j] == p->val.i) best = j;
-          return snprintf(buf, len, "%d", best);
+          bool listed;
+          return snprintf(buf, len, "%d", optionOf(kd, p, listed));
         }
         case B_BOOL: return snprintf(buf, len, "%d", p->val.b ? 1 : 0);
-        case B_INTR: return snprintf(buf, len, "%d", clampi(p->val.i, (int)kd.lo, (int)kd.hi));
+        case B_INTR: return snprintf(buf, len, "%d", rangeOf(kd, p));
         default: return 0;
       }
     }
@@ -911,7 +1509,10 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
         if (disp) return put(buf, len, oscData().wavetable_display_name);
         return snprintf(buf, len, "%d", wtPos());
       case P_WT_NAME: return put(buf, len, oscData().wavetable_display_name);
-      case P_WT_FOLDER: return put(buf, len, wtFolder() + (oscUsesWt() ? "" : "   (osc type: no wavetable)"));
+      case P_WT_FOLDER:
+        if (wtBusy()) return put(buf, len, "Working out the table ...");
+        if (!wtError.empty()) return put(buf, len, "The script made no table (see surgexxl.log)");
+        return put(buf, len, wtFolder() + (oscUsesWt() ? "" : "   (osc type: no wavetable)"));
       case P_WT_PIC: {
         int id = wtCurrent();
         int pic = id >= 0 && id < (int)wtPicOf.size() ? wtPicOf[id] : 0;
@@ -921,12 +1522,48 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       case P_FX_ON: return snprintf(buf, len, "%d", (patch().fx_disable.val.i >> fxSlot() & 1) ? 0 : 1);
       case P_MPE: return snprintf(buf, len, "%d", mpe ? 1 : 0);
       case P_AUTOLOAD: return snprintf(buf, len, "%d", autoload ? 1 : 0);
+      case P_MPE_LOCK: return snprintf(buf, len, "%d", mpeLock ? 1 : 0);
+      case P_MPE_ZONE: return snprintf(buf, len, "%d", mpeZone);
+      case P_MPE_CHANNELS: return snprintf(buf, len, "%d", mpeChannels);
+      case P_MPE_PERF_LOCK: return snprintf(buf, len, "%d", mpePerfLock ? 1 : 0);
+      case P_MPE_PRESS_ON: return snprintf(buf, len, "%d", mpePress ? 1 : 0);
+      case P_MPE_SLIDE_ON: return snprintf(buf, len, "%d", mpeSlide ? 1 : 0);
+      case P_MPE_TIMBRE: return snprintf(buf, len, "%d", mpeUni ? 1 : 0);
+      case P_MPE_ONLY: return snprintf(buf, len, "%d", mpeOnly ? 1 : 0);
+      case P_HOLD_NOTES: return snprintf(buf, len, "%d", holdNotes ? 1 : 0);
+      case P_FXPRE_NAME: return put(buf, len, fxPresetName());
+      case P_LFOPRE_NAME: return put(buf, len, lfoPresetName());
+      case P_OPT_NAME: return put(buf, len, optParam ? std::string(optParam->get_full_name()) : "Move a control, or step with < >");
+      case P_OPT_VALUE: {
+        if (!optParam || optParam->ctrltype == ct_none) return put(buf, len, " ");
+        char t[256];
+        synth->getParameterDisplay(synth->idForParameter(optParam), t);
+        return put(buf, len, t[0] ? t : " ");
+      }
+      case P_OPT_SYNC: case P_OPT_RANGE: case P_OPT_ABS: case P_OPT_ON: {
+        bool on = false;
+        optSwitch(optParam, i - P_OPT_SYNC, nullptr, &on);
+        return snprintf(buf, len, "%d", on ? 1 : 0);
+      }
+      case P_OPT_SYNC_NAME: case P_OPT_RANGE_NAME: case P_OPT_ABS_NAME: case P_OPT_ON_NAME: {
+        std::string t;
+        return put(buf, len, optSwitch(optParam, i - P_OPT_SYNC_NAME, &t) ? t : std::string("-"));
+      }
+      case P_OPT_MODE: case P_OPT_MODE_NAME: case P_OPT_MODE_TITLE: {
+        Modes m;
+        const bool any = optModes(optParam, m);
+        const int at = any ? optModeAt(optParam, m) : 0;
+        if (i == P_OPT_MODE_TITLE) return put(buf, len, any ? m.title : " ");
+        if (i == P_OPT_MODE_NAME) return put(buf, len, any ? m.list[at].second : std::string("-"));
+        if (disp) return any ? snprintf(buf, len, "%d / %d", at + 1, (int)m.list.size()) : put(buf, len, "-");
+        return snprintf(buf, len, "%d", at + 1);
+      }
       case P_MPE_BEND: return snprintf(buf, len, "%d", mpeRange());
       case P_MPE_STATUS: {
-        std::string t = port.isOpen() ? std::string(port.clientName()) + " MIDI In: ch " + channels(portMask)
-                                      : std::string("No MIDI port");
-        t += "   |   track: ch " + channels(trackMask);
+        std::string t = "Notes from the track: ch " + channels(trackMask);
         if (portSeen) t += " (ignored)";
+        if (portSeen || !port.isOpen())   // the plugin's own port: only worth a word when notes come in there, or can't
+          t += "   |   " + (port.isOpen() ? std::string(port.clientName()) + ": ch " + channels(portMask) : std::string("no MIDI port"));
         return put(buf, len, t);
       }
       case P_SEQ_START: return snprintf(buf, len, "%d", patch().stepsequences[scene()][lfoIndex()].loop_start + 1);
@@ -1000,6 +1637,14 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
         }
         return snprintf(buf, len, "0");     // triggers rest at 0
     }
+  }
+
+  int idByName() {                      // the patch in the list that calls itself what the present sound does; -1: none
+    auto &st = synth->storage;
+    for (int id = 0; id < (int)st.patch_list.size(); ++id)
+      if (st.patch_list[id].name == patch().name && st.patch_category[st.patch_list[id].category].name == patch().category)
+        return id;
+    return -1;
   }
 
   // ---- state ----
@@ -1099,16 +1744,21 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       bodyValid = true;
       bodyHash = h;
     }
-    char head[96], tail[160];
+    char head[96], tail[320];
     snprintf(head, sizeof head, "SXXL1 %d %d %d %d %d %d ", osc, lfo, fxPos, browse, modSlot, modNewSrc);
     lastHow = how;
     // after the patch part, so that older versions stop reading before it: the PRESET menu's entry (MPC re-selects it
     // when the project loads), Auto Load, MPE
     // GL: the three settings Surge keeps across patch loads (volume, FX bypass; the poly limit comes with the patch), which
     // a reference to a patch file cannot carry
-    snprintf(tail, sizeof tail, " PRG %d AL %d MPE %d %d GL %.9g %d", prog, autoload ? 1 : 0, mpe ? 1 : 0, mpeRange(),
-             patch().volume.val.f, patch().fx_bypass.val.i);
+    // SET (0.4.0): the MPE lock, zone, channels, performance lock, press, slide and slide range; MPE Patches Only; Hold
+    // Notes On Load; and how many patches the browse list had, as its positions only mean something in the same list
+    // OPT: the control the OPTIONS page shows, by Surge's name for it
+    snprintf(tail, sizeof tail, " PRG %d AL %d MPE %d %d GL %.9g %d SET %d %d %d %d %d %d %d %d %d %d", prog,
+             autoload ? 1 : 0, mpe ? 1 : 0, mpeRange(), patch().volume.val.f, patch().fx_bypass.val.i, mpeLock, mpeZone,
+             mpeChannels, mpePerfLock, mpePress, mpeSlide, mpeUni, mpeOnly, holdNotes, numPatches());
     std::string s = std::string(head) + stateBody + tail;
+    if (optParam) s += std::string(" OPT ") + optParam->get_storage_name();
     // the device's own numbers, in surgexxl.log, for what a save costs the audio
     sxxl::Diag::get().log("state: %d bytes of text (%s) in %.2f ms (%d keys held)", (int)s.size(), how,
                           (nowSec() - tA) * 1000, heldCount());
@@ -1130,8 +1780,7 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     int refId = -1;
     if (!main.empty() && main[0] == '@') {           // a library patch, unchanged when it was saved
       std::string rel = main.substr(1);
-      for (int i = 0; i < (int)synth->storage.patch_list.size() && refId < 0; ++i)
-        if (libRel(i) == rel) refId = i;
+      refId = libFind(rel);                          // also a file Surge has renamed since
       if (refId < 0) {
         sxxl::Diag::get().log("state: the library patch %s is not here; the sound is left as it is", rel.c_str());
         return;
@@ -1142,12 +1791,31 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       if (sp != std::string::npos) steps = body.substr(sp + 6), body.resize(sp);
       if (!b64dec(body.c_str(), raw) || raw.empty()) return;
     }
-    {   // a state from before the MPE switch has no MPE section: MPE off, Surge's default range
+    int listSize = 0;                                // the browse list's size when it was saved (0: before 0.4.0)
+    {   // a state from before the MPE switch has no MPE section: MPE off, Surge's default range; one from before 0.4.0
+        // no SET section: the Lower Zone with all its channels, everything listened to
       int on = 0, range = 48;
       size_t mp = tail.rfind(" MPE ");
       if (mp != std::string::npos) sscanf(tail.c_str() + mp, " MPE %d %d", &on, &range);
-      mpe = on != 0;
-      mpeBend = clampi(range, 1, 96);
+      int lock = 0, zone = 0, chans = 15, plock = 0, press = 1, slide = 1, uni = 0, only = mpeOnly, hold = holdNotes;
+      size_t xp = tail.rfind(" SET ");
+      if (xp != std::string::npos)
+        sscanf(tail.c_str() + xp, " SET %d %d %d %d %d %d %d %d %d %d", &lock, &zone, &chans, &plock, &press, &slide, &uni,
+               &only, &hold, &listSize);
+      mpeOnly = only != 0;
+      holdNotes = hold != 0;
+      if (!mpeLock) {                                // locked: the settings here stay as they are
+        setMpe(on != 0, zone != 0, clampi(chans, 1, 15));
+        mpeBend = clampi(range, 1, 96);
+        mpeLock = lock != 0;
+      }
+      if (!mpePerfLock) {
+        mpePress = press != 0;
+        mpeSlide = slide != 0;
+        mpeUni = uni != 0;
+        mpePerfLock = plock != 0;
+        restSlide();
+      }
       int pr = 0;
       size_t pp = tail.rfind(" PRG ");
       if (pp != std::string::npos) sscanf(tail.c_str() + pp, " PRG %d", &pr);
@@ -1174,8 +1842,9 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     osc = clampi(o, 0, n_oscs - 1);
     lfo = clampi(l, 0, 5);
     fxPos = clampi(f, 0, n_fx_slots - 1);
-    browse = clampi(b, 0, std::max(0, numPatches() - 1));
     loadedName = patch().name;
+    // the browse position: as saved in the same list; else (the library has grown, or the user's folder) the patch itself
+    browse = listSize == numPatches() ? clampi(b, 0, std::max(0, numPatches() - 1)) : std::max(0, posOf(refId >= 0 ? refId : idByName()));
     if (haveGl) {
       patch().volume.val.f = clampf(glVol, patch().volume.val_min.f, patch().volume.val_max.f);
       patch().fx_bypass.val.i = clampi(glByp, 0, 3);
@@ -1207,8 +1876,14 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     afterPatchLoad();
     modSlot = clampi(ms, 0, 63);
     modNewSrc = clampi(mn, 1, n_modsources - 1);
+    optParam = nullptr;
+    char opt[64];
+    size_t op = tail.rfind(" OPT ");
+    if (op != std::string::npos && sscanf(tail.c_str() + op, " OPT %63s", opt) == 1)
+      for (auto *p : patch().param_ptr)
+        if (!strcmp(p->get_storage_name(), opt)) optParam = p;
     // what was restored is what a save would give back: keep it, so a project that is only played is not rebuilt
-    stateBody = main;
+    stateBody = refId >= 0 ? "@" + libRel(refId) : main;     // (by its present name, if Surge has renamed the file)
     bodyHash = paramHash();
     bodyValid = true;
     if (refId >= 0) libId = refId, libHash = bodyHash;
@@ -1227,7 +1902,16 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     for (auto &r : held) for (bool b : r) c += b;
     return c;
   }
-  void clearHeld() { memset(held, 0, sizeof held); memset(pressSeen, 0, sizeof pressSeen); }
+  int heldOn(int ch) {
+    int c = 0;
+    for (bool b : held[ch]) c += b;
+    return c;
+  }
+  void clearHeld() {
+    memset(held, 0, sizeof held);
+    memset(pressSeen, 0, sizeof pressSeen);
+    dropPadPressure();
+  }
   void track(int st, int ch, int d1, int d2) {
     if (st == 0x90 && d2) {
       if (held[ch][d1] && anomalies < 40) {
@@ -1275,19 +1959,39 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
   // aftertouch that every note shares.
   bool pressSeen[16] = {};
   void startPressure(int ch, int vel) {
-    int onChannel = 0;
-    for (bool b : held[ch]) onChannel += b;
     int cur = (int)lroundf(synth->channelState[ch].pressure * 127.f);
-    if (onChannel <= 1 || vel > cur) synth->channelAftertouch(ch, vel);   // notes already sounding keep the louder
+    if (heldOn(ch) > 1 && vel <= cur) return;                             // notes already sounding keep the louder
+    synth->channelAftertouch(ch, vel);
+    if (!ch) padPressure = true;
+  }
+  // Channel 1's pressure is added to every note on every channel, and a controller on channels 2 and up never sends one
+  // that would end it. So what a pad's velocity lent it goes when the pad is let go and something else plays (until then
+  // it is the pad's own fading note that needs it), and with everything that lets go of all notes.
+  bool padPressure = false;
+  void dropPadPressure() {
+    if (!padPressure || loading) return;
+    padPressure = false;
+    synth->channelAftertouch(0, 0);
   }
   void play(const uint8_t *m, int n) {
-    if (n < 1 || loading) return;              // the load stops every voice anyway
-    int st = m[0] & 0xf0, ch = m[0] & 0x0f;
+    if (n < 1) return;
+    int st = m[0] & 0xf0, raw = m[0] & 0x0f, ch = zoneChannel(raw);
     int d1 = n > 1 ? m[1] & 0x7f : 0, d2 = n > 2 ? m[2] & 0x7f : 0;
+    if (loading) {                             // the load stops every voice; a held note it brings back may be let go by then
+      if (holdNotes && (st == 0x80 || (st == 0x90 && !d2))) lateOffs.push_back({ch, d1});
+      return;
+    }
+    if (mpe && !mpePress && (st == 0xd0 || st == 0xa0)) return;
+    if (mpe && !mpeSlide && st == 0xb0 && d1 == 74) return;
     track(st, ch, d1, d2);
-    if (st == 0xd0) pressSeen[ch] = true;
-    else if (st == 0x80 || (st == 0x90 && !d2)) pressSeen[ch] = false;
-    else if (st == 0x90) {
+    if (st == 0xd0) {
+      pressSeen[ch] = true;
+      if (!ch) padPressure = false;            // a controller's own global pressure
+    } else if (st == 0x80 || (st == 0x90 && !d2)) {
+      pressSeen[ch] = false;
+      if (!ch && !heldOn(0) && heldCount()) dropPadPressure();
+    } else if (st == 0x90) {
+      if (ch && !heldOn(0)) dropPadPressure();
       if (mpe && !pressSeen[ch]) startPressure(ch, d2);
       pressSeen[ch] = false;
     }
@@ -1300,7 +2004,7 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       case 0xa0: synth->polyAftertouch(ch, d1, d2); break;
       case 0xb0:
         if (d1 == 120 || d1 == 123) synth->allNotesOff();
-        else synth->channelController(ch, d1, d2);
+        else if (d1 != 6 || !mpeConfig(raw, ch, d2)) synth->channelController(ch, d1, d2);
         break;
       case 0xd0: synth->channelAftertouch(ch, d1); break;
       case 0xe0: synth->pitchBend(ch, (d2 << 7 | d1) - 8192); break;
@@ -1316,6 +2020,7 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     playing = play;
     ppq = p;
     synth->time_data.tempo = bpm;
+    synth->time_data.isPlaying = play != 0;    // Surge 1.4: a Formula modulator can read it (is_playing)
     if (p >= 0) synth->time_data.ppqPos = p;
   }
 
@@ -1347,6 +2052,7 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       autoloadAt = 0;
       loadBrowsed();
     }
+    if (!loading && !wtJobs.empty()) pollWtJobs();
     if (loading) {                             // silence while the patch loads
       memset(out, 0, sizeof(int16_t) * 2 * n);
       frames += n;
@@ -1421,3 +2127,13 @@ const mpc_engine_t kEngine = {e_create, e_destroy, e_midi, e_set, e_get, e_rende
 }  // namespace
 
 extern "C" const mpc_engine_t *mpc_engine(void) { return &kEngine; }
+
+// The parameters that changed without the host setting them (wrapper/engine.h): the OPTIONS page's switches, when another
+// control is moved.
+extern "C" int mpc_engine_changed(void *p, char *key, int len) {
+  auto &q = ((Inst *)p)->selfChanged;
+  if (q.empty()) return 0;
+  int n = snprintf(key, len, "%s", kKeys[q.back()].key);
+  q.pop_back();
+  return n;
+}

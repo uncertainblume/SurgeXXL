@@ -426,15 +426,15 @@
      "n": 9,
      "qlinkPage": 2,
      "knob": 1,
-     "key": "f1_type",
-     "name": "FILTER 1 TYPE"
+     "key": "f1_model",
+     "name": "Filter 1 Type"
     },
     {
      "n": 10,
      "qlinkPage": 2,
      "knob": 2,
-     "key": "f1_subtype",
-     "name": "FILTER 1 SUBTYPE"
+     "key": "f1_sub",
+     "name": "Filter 1 Subtype"
     },
     {
      "n": 11,
@@ -461,15 +461,15 @@
      "n": 14,
      "qlinkPage": 2,
      "knob": 6,
-     "key": "f2_type",
-     "name": "FILTER 2 TYPE"
+     "key": "f2_model",
+     "name": "Filter 2 Type"
     },
     {
      "n": 15,
      "qlinkPage": 2,
      "knob": 7,
-     "key": "f2_subtype",
-     "name": "FILTER 2 SUBTYPE"
+     "key": "f2_sub",
+     "name": "Filter 2 Subtype"
     },
     {
      "n": 16,
@@ -915,8 +915,8 @@
      "n": 2,
      "qlinkPage": 1,
      "knob": 2,
-     "key": "fx_type",
-     "name": "FX TYPE"
+     "key": "fx_model",
+     "name": "FX Type"
     },
     {
      "n": 3,

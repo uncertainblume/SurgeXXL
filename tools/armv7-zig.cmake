@@ -14,3 +14,6 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 # patches or wavetables (seen offline under qemu-arm on an ext4 build machine, 2026-10-13).
 set(CMAKE_C_FLAGS_INIT "-D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -funwind-tables")
 set(CMAKE_CXX_FLAGS_INIT "-D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -funwind-tables")
+# The same trap in the file library: since 1.4 Surge takes the compiler's std::filesystem, and Zig builds that without the
+# two defines above. Surge's other choice, ghc::filesystem (all it used up to 1.3.4), is compiled here, with them.
+set(SST_PLUGININFRA_FILESYSTEM_FORCE_GHC ON CACHE BOOL "Force GHC filesystem implementation" FORCE)
