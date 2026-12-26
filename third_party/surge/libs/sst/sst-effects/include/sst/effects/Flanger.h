@@ -75,12 +75,14 @@ template <typename FXConfig> struct Flanger : core::EffectTemplateBase<FXConfig>
     };
 
     static constexpr int numParams{fl_num_params};
-    static constexpr const char *effectName{"flanger"};
+    static constexpr const char *streamingName{"flanger"};
+    static constexpr const char *displayName{"Flanger"};
 
     Flanger(typename FXConfig::GlobalStorage *s, typename FXConfig::EffectStorage *e,
             typename FXConfig::ValueStorage *p)
         : core::EffectTemplateBase<FXConfig>(s, e, p)
     {
+        static_assert(core::ValidEffect<Flanger>);
     }
 
     void initialize();
@@ -88,13 +90,14 @@ template <typename FXConfig> struct Flanger : core::EffectTemplateBase<FXConfig>
 
     void suspendProcessing() { initialize(); }
     int getRingoutDecay() const { return ringout_value; }
+    size_t silentSamplesLength() const { return 10; }
     void onSampleRateChanged() { initialize(); }
 
     basic_blocks::params::ParamMetaData paramAt(int idx) const
     {
         assert(idx >= 0 && idx < numParams);
         using pmd = basic_blocks::params::ParamMetaData;
-        auto result = pmd().withName("Unknown " + std::to_string(idx));
+        auto result = pmd();
 
         switch ((fl_params)idx)
         {
@@ -139,20 +142,20 @@ template <typename FXConfig> struct Flanger : core::EffectTemplateBase<FXConfig>
             return result.withName("Spacing")
                 .withRange(0.f, 12.f)
                 .withDefault(0.f)
-                .withLinearScaleFormatting("semitones");
+                .withSemitoneFormatting();
 
         case fl_feedback:
             return result.withName("Feedback").asPercent().withDefault(0.f);
         case fl_damping:
             return result.withName("HF Damping").asPercent().withDefault(0.1f);
         case fl_width:
-            return result.withName("Width").asDecibelNarrow().withDefault(0.f);
+            return this->getWidthParam();
         case fl_mix:
             return result.withName("Mix").asPercentBipolar().withDefault(0.8f);
         case fl_num_params:
             throw std::logic_error("getParam called with num_params");
         }
-        return result;
+        return result.withName("Unknown " + std::to_string(idx));
     }
 
   protected:
@@ -194,13 +197,21 @@ template <typename FXConfig> struct Flanger : core::EffectTemplateBase<FXConfig>
     float lfosandhtarget[2][COMBS_PER_CHANNEL];
     float vweights[2][COMBS_PER_CHANNEL];
 
-    sdsp::lipol_sse<FXConfig::blockSize, false> width;
+    sdsp::lipol_sse<FXConfig::blockSize, false> widthS, widthM;
     bool haveProcessed{false};
 
     const static int LFO_TABLE_SIZE = 8192;
     const static int LFO_TABLE_MASK = LFO_TABLE_SIZE - 1;
     float sin_lfo_table[LFO_TABLE_SIZE];
     float saw_lfo_table[LFO_TABLE_SIZE]; // don't make it analytic since I want to smooth the edges
+  public:
+    static constexpr int16_t streamingVersion{1};
+    static void remapParametersForStreamingVersion(int16_t streamedFrom, float *const param)
+    {
+        // base implementation - we have never updated streaming
+        // input is parameters from stream version
+        assert(streamedFrom == 1);
+    }
 };
 
 template <typename FXConfig> inline void Flanger<FXConfig>::initialize()
@@ -213,6 +224,12 @@ template <typename FXConfig> inline void Flanger<FXConfig>::initialize()
         }
     longphase[0] = 0;
     longphase[1] = 0.5;
+
+    // Clear everything that recirculates, so that a suspend really silences the effect
+    idels[0].reset();
+    idels[1].reset();
+    lpaL = 0.f;
+    lpaR = 0.f;
 
     for (int i = 0; i < LFO_TABLE_SIZE; ++i)
     {
@@ -591,9 +608,8 @@ inline void Flanger<FXConfig>::processBlock(float *__restrict dataL, float *__re
         voices.process();
     }
 
-    width.set_target_smoothed(this->dbToLinear(this->floatValue(fl_width)) / 3);
-
-    this->applyWidth(dataL, dataR, width);
+    this->setWidthTarget(widthS, widthM, fl_width, 1.0 / 3.0);
+    this->applyWidth(dataL, dataR, widthS, widthM);
 }
 
 } // namespace sst::effects::flanger

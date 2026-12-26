@@ -55,6 +55,11 @@ endif ()
 
 cmake_host_system_information(RESULT SURGE_BUILD_FQDN QUERY FQDN)
 
+# The FQDN is embedded verbatim into a C string literal in version.cpp.in.
+# Hostnames legitimately contain non-ASCII characters, which MSVC rejects
+# in a narrow literal, so replace anything outside printable ASCII.
+string(REGEX REPLACE "[^ -~]" "_" SURGE_BUILD_FQDN "${SURGE_BUILD_FQDN}")
+
 message(STATUS "Setting up surge version")
 message(STATUS "  git hash is ${GIT_COMMIT_HASH} and branch is ${GIT_BRANCH}")
 message(STATUS "  buildhost is ${SURGE_BUILD_FQDN}")
@@ -69,7 +74,18 @@ else ()
 endif ()
 
 set(isrelease 0)
-if (${GIT_BRANCH} STREQUAL "main")
+if ("${SURGE_VERSION}" MATCHES "^[0-9]+\\.[0-9]+\\.([0-9]+)$")
+    # tag builds check out a detached head, so the branch can't say it's a release
+    set(lverrel ${CMAKE_MATCH_1})
+    set(projver "${CMAKE_PROJECT_VERSION_MAJOR}.${CMAKE_PROJECT_VERSION_MINOR}.${CMAKE_PROJECT_VERSION_PATCH}")
+    if (NOT "${SURGE_VERSION}" STREQUAL "${projver}")
+        message(FATAL_ERROR "Release version ${SURGE_VERSION} does not match project version ${projver}")
+    endif ()
+    message(STATUS "Configuring a Release Build for '${SURGE_VERSION}'")
+    set(lverpatch "stable-${lverrel}")
+    set(fverpatch "${lverrel}")
+    set(isrelease 1)
+elseif (${GIT_BRANCH} STREQUAL "main")
     if (${AZURE_PIPELINE})
         set(lverpatch "nightly")
     else ()

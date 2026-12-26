@@ -87,6 +87,10 @@ SurgeSynthesizer::SurgeSynthesizer(PluginLayer *parent, const std::string &suppl
     // TODO: FIX SCENE ASSUMPTION
     memset(storage.getPatch().scenedata[0], 0, sizeof(pdata) * n_scene_params);
     memset(storage.getPatch().scenedata[1], 0, sizeof(pdata) * n_scene_params);
+
+    memset(storage.getPatch().scenedataOrig[0], 0, sizeof(pdata) * n_scene_params);
+    memset(storage.getPatch().scenedataOrig[1], 0, sizeof(pdata) * n_scene_params);
+
     memset(storage.getPatch().globaldata, 0, sizeof(pdata) * n_global_params);
     memset(mControlInterpolatorUsed, 0, sizeof(bool) * num_controlinterpolators);
 
@@ -94,6 +98,7 @@ SurgeSynthesizer::SurgeSynthesizer(PluginLayer *parent, const std::string &suppl
     {
         fxsync[i] = storage.getPatch().fx[i];
         fx_reload[i] = false;
+        fx_reload_user_data[i] = false;
         fx_reload_mod[i] = false;
     }
 
@@ -218,7 +223,7 @@ SurgeSynthesizer::SurgeSynthesizer(PluginLayer *parent, const std::string &suppl
         send[i][1].set_blocksize(BLOCK_SIZE);
     }
 
-    polydisplay = 0;
+    storage.activeVoiceCount = 0;
     refresh_editor = false;
     patch_loaded = false;
     storage.getPatch().category = "Init";
@@ -451,6 +456,7 @@ void SurgeSynthesizer::playNote(char channel, char key, char velocity, char detu
             refresh_editor = true;
         }
 
+        storage.markHostStateChanged();
         learn_param_from_note = -1;
 
         return;
@@ -490,6 +496,7 @@ void SurgeSynthesizer::playNote(char channel, char key, char velocity, char detu
     }
 
     channelState[channel].keyState[key].keystate = velocity;
+    channelState[channel].keyState[key].keyIsDown = true;
     channelState[channel].keyState[key].lastdetune = detune;
     channelState[channel].keyState[key].lastNoteIdForKey = host_noteid;
 
@@ -502,12 +509,14 @@ void SurgeSynthesizer::playNote(char channel, char key, char velocity, char detu
     ** Or: NoteOn / Pedal On / Note Off / Note On / Pedal Off should leave the note ringing
     **
     ** and right now it doesn't
+    **
+    ** The sostenuto pedal lands in the same buffer, so the same fixup applies, only
+    ** keyed off whether this particular key was captured rather than a channel-wide flag.
     */
-    bool noHold = !channelState[channel].hold;
-    if (mpeEnabled)
-        noHold = noHold && !channelState[0].hold;
+    bool heldByPedal =
+        isSustainPedalDown(channel) || channelState[channel].keyState[key].sostenutoCaptured;
 
-    if (!noHold)
+    if (heldByPedal)
     {
         for (int sc = 0; sc < n_scenes; ++sc)
         {
@@ -666,7 +675,27 @@ void SurgeSynthesizer::freeVoice(SurgeVoice *v)
         }
         if (!used_away)
         {
-            notifyEndedNote(v->host_note_id, v->originating_host_key, v->originating_host_channel);
+            /*
+             * If a patch change is tearing this voice down but its key is still sounding,
+             * the note is coming back on the other side of the load carrying this same ID.
+             * Telling the host the note ended and then reusing the ID would be out of spec,
+             * so hold the notification back - retriggerHeldNotesAfterPatchLoad() delivers
+             * it after all for any ID the replay does not actually reuse.
+             */
+            const bool keyStillSounding =
+                preserveKeyStateOnStopSound &&
+                channelState[v->state.channel].keyState[v->state.key].keystate > 0;
+
+            if (keyStillSounding && suppressedNoteEndCount < (int)suppressedNoteEnds.size())
+            {
+                suppressedNoteEnds[suppressedNoteEndCount++] = {
+                    v->host_note_id, v->originating_host_key, v->originating_host_channel};
+            }
+            else
+            {
+                notifyEndedNote(v->host_note_id, v->originating_host_key,
+                                v->originating_host_channel);
+            }
         }
     }
 
@@ -745,21 +774,29 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
     if (override_hostchan >= 0)
         host_originating_channel = override_hostchan;
 
-    if (getNonReleasedVoices(scene) == 0)
+    const bool sceneIsSounding = getNonReleasedVoices(scene) > 0;
+
+    for (int l = 0; l < n_lfos_scene; l++)
     {
-        for (int l = 0; l < n_lfos_scene; l++)
+        auto &lfodata = storage.getPatch().scene[scene].lfo[n_lfos_voice + l];
+
+        // See issue #2462
+        if (sceneIsSounding && lfodata.trigmode.deform_type != lrm_every_new_note)
         {
-            if (storage.getPatch().scene[scene].lfo[n_lfos_voice + l].shape.val.i == lt_formula)
-            {
-                auto lms = dynamic_cast<LFOModulationSource *>(
-                    storage.getPatch().scene[scene].modsources[ms_slfo1 + l]);
-                if (lms)
-                {
-                    Surge::Formula::setupEvaluatorStateFrom(lms->formulastate, storage.getPatch());
-                }
-            }
-            storage.getPatch().scene[scene].modsources[ms_slfo1 + l]->attack();
+            continue;
         }
+
+        if (lfodata.shape.val.i == lt_formula)
+        {
+            auto lms = dynamic_cast<LFOModulationSource *>(
+                storage.getPatch().scene[scene].modsources[ms_slfo1 + l]);
+            if (lms)
+            {
+                Surge::Formula::setupEvaluatorStateFrom(lms->formulastate, storage.getPatch(),
+                                                        scene);
+            }
+        }
+        storage.getPatch().scene[scene].modsources[ms_slfo1 + l]->attack();
     }
 
     for (int i = ms_random_bipolar; i <= ms_alternate_unipolar; ++i)
@@ -832,12 +869,12 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
                 int mpeMainChannel = getMpeMainChannel(channel, key);
 
                 voices[scene].push_back(nvoice);
-                new (nvoice) SurgeVoice(&storage, &storage.getPatch().scene[scene],
-                                        storage.getPatch().scenedata[scene], key, velocity, channel,
-                                        scene, detune, &channelState[channel].keyState[key],
-                                        &channelState[mpeMainChannel], &channelState[channel],
-                                        mpeEnabled, voiceCounter++, host_noteid,
-                                        host_originating_key, host_originating_channel, 0.f, 0.f);
+                new (nvoice) SurgeVoice(
+                    &storage, &storage.getPatch().scene[scene], storage.getPatch().scenedata[scene],
+                    storage.getPatch().scenedataOrig[scene], key, velocity, channel, scene, detune,
+                    &channelState[channel].keyState[key], &channelState[mpeMainChannel],
+                    &channelState[channel], mpeEnabled, voiceCounter++, host_noteid,
+                    host_originating_key, host_originating_channel, 0.f, 0.f);
             }
         }
         break;
@@ -874,7 +911,7 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
             }
             else if (storage.mapChannelToOctave)
             {
-                auto keyadj = SurgeVoice::channelKeyEquvialent(key, channel, mpeEnabled, &storage);
+                auto keyadj = SurgeVoice::channelKeyEquivalent(key, channel, &storage);
 
                 for (int k = lowkey; k < hikey; ++k)
                 {
@@ -882,8 +919,7 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
                     {
                         if (channelState[ch].keyState[k].keystate)
                         {
-                            auto kadj =
-                                SurgeVoice::channelKeyEquvialent(k, ch, mpeEnabled, &storage);
+                            auto kadj = SurgeVoice::channelKeyEquivalent(k, ch, &storage);
 
                             if (primode == ALWAYS_HIGHEST && kadj > keyadj)
                                 createVoice = false;
@@ -910,11 +946,8 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
 
         if (createVoice)
         {
-            int32_t noteIdToReuse = -1;
-            int16_t channelToReuse, keyToReuse;
             SurgeVoice *stealEnvelopesFrom{nullptr};
             bool wasGated{false};
-            float pkeyToReuse{0.f}, pphaseToReuse{0.f};
             for (iter = voices[scene].begin(); iter != voices[scene].end(); iter++)
             {
                 SurgeVoice *v = *iter;
@@ -923,15 +956,7 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
                     if (v->state.gate)
                     {
                         glide = true;
-                        noteIdToReuse = v->host_note_id;
-                        channelToReuse = v->originating_host_channel;
-                        keyToReuse = v->originating_host_key;
                         stealEnvelopesFrom = v;
-                        if (v->state.portaphase < 1 && (v->state.portasrc_key != v->state.pkey))
-                        {
-                            pkeyToReuse = v->state.pkey;
-                            pphaseToReuse = v->state.portaphase;
-                        }
                         wasGated = true;
                     }
                     else
@@ -947,11 +972,12 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
                 }
             }
 
-            if (stealEnvelopesFrom &&
-                storage.getPatch().scene[scene].monoVoiceEnvelopeMode != RESTART_FROM_ZERO)
+            if (stealEnvelopesFrom)
             {
                 reclaimVoiceFor(stealEnvelopesFrom, key, channel, velocity, scene, host_noteid,
-                                host_originating_channel, host_originating_key);
+                                host_originating_channel, host_originating_key,
+                                storage.getPatch().scene[scene].monoVoiceEnvelopeMode ==
+                                    RESTART_FROM_ZERO);
                 if (mode == pm_mono_fp && !wasGated)
                 {
                     stealEnvelopesFrom->resetPortamentoFrom(key, channel);
@@ -959,13 +985,6 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
             }
             else
             {
-                if (noteIdToReuse >= 0)
-                {
-                    // We kill the note id on the *old* voice not the *new* one on this
-                    // mode since this mode is supposed to trigger envelopes on keypress
-                    notifyEndedNote(host_noteid, noteIdToReuse, channelToReuse, keyToReuse);
-                }
-
                 SurgeVoice *nvoice = getUnusedVoice(scene);
                 float aegReuse{0.f}, fegReuse{0.f};
 
@@ -975,24 +994,17 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
 
                     voices[scene].push_back(nvoice);
                     if ((storage.getPatch().scene[scene].polymode.val.i == pm_mono_fp) && !glide)
+                    {
                         storage.last_key[scene] = key;
+                        storage.last_channel[scene] = channel;
+                    }
                     new (nvoice) SurgeVoice(
                         &storage, &storage.getPatch().scene[scene],
-                        storage.getPatch().scenedata[scene], key, velocity, channel, scene, detune,
-                        &channelState[channel].keyState[key], &channelState[mpeMainChannel],
+                        storage.getPatch().scenedata[scene],
+                        storage.getPatch().scenedataOrig[scene], key, velocity, channel, scene,
+                        detune, &channelState[channel].keyState[key], &channelState[mpeMainChannel],
                         &channelState[channel], mpeEnabled, voiceCounter++, host_noteid,
                         host_originating_key, host_originating_channel, aegReuse, fegReuse);
-
-                    if (wasGated && pkeyToReuse > 0)
-                    {
-                        // This is commented out since it runs away in some
-                        // cases. It is an attempt to fix #7301
-
-                        // In this case we want to continue the preivously
-                        // initiated porta
-                        // nvoice->state.pkey = pkeyToReuse;
-                        // nvoice->state.portaphase = 1 - pphaseToReuse;
-                    }
                 }
             }
         }
@@ -1035,7 +1047,7 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
             }
             else if (storage.mapChannelToOctave)
             {
-                auto keyadj = SurgeVoice::channelKeyEquvialent(key, channel, mpeEnabled, &storage);
+                auto keyadj = SurgeVoice::channelKeyEquivalent(key, channel, &storage);
 
                 for (int k = lowkey; k < hikey; ++k)
                 {
@@ -1043,8 +1055,7 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
                     {
                         if (channelState[ch].keyState[k].keystate)
                         {
-                            auto kadj =
-                                SurgeVoice::channelKeyEquvialent(k, ch, mpeEnabled, &storage);
+                            auto kadj = SurgeVoice::channelKeyEquivalent(k, ch, &storage);
 
                             if (primode == ALWAYS_HIGHEST && kadj > keyadj)
                                 createVoice = false;
@@ -1092,6 +1103,7 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
                         */
                         v->state.channel = channel;
                         v->state.voiceChannelState = &channelState[channel];
+                        storage.last_channel[scene] = channel;
                     }
                     break;
                 }
@@ -1099,18 +1111,16 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
                 {
                     if (v->state.scene_id == scene && !v->state.uberrelease)
                     {
-                        if (storage.getPatch().scene[scene].monoVoiceEnvelopeMode !=
-                            RESTART_FROM_ZERO)
-                            recycleThis = v;
-                        else
-                            v->uber_release(); // make this optional for poly legato
+                        recycleThis = v;
                     }
                 }
             }
-            if (recycleThis)
+            if (recycleThis && !found_one)
             {
                 reclaimVoiceFor(recycleThis, key, channel, velocity, scene, host_noteid,
-                                host_originating_channel, host_originating_key);
+                                host_originating_channel, host_originating_key,
+                                storage.getPatch().scene[scene].monoVoiceEnvelopeMode ==
+                                    RESTART_FROM_ZERO);
             }
             else if (!found_one)
             {
@@ -1122,8 +1132,9 @@ void SurgeSynthesizer::playVoice(int scene, char channel, char key, char velocit
                     voices[scene].push_back(nvoice);
                     new (nvoice) SurgeVoice(
                         &storage, &storage.getPatch().scene[scene],
-                        storage.getPatch().scenedata[scene], key, velocity, channel, scene, detune,
-                        &channelState[channel].keyState[key], &channelState[mpeMainChannel],
+                        storage.getPatch().scenedata[scene],
+                        storage.getPatch().scenedataOrig[scene], key, velocity, channel, scene,
+                        detune, &channelState[channel].keyState[key], &channelState[mpeMainChannel],
                         &channelState[channel], mpeEnabled, voiceCounter++, host_noteid,
                         host_originating_key, host_originating_channel, aegStart, fegStart);
                 }
@@ -1212,6 +1223,10 @@ void SurgeSynthesizer::chokeNote(int16_t channel, int16_t key, char velocity, in
 void SurgeSynthesizer::releaseNote(char channel, char key, char velocity, int32_t host_noteid)
 {
     midiNoteEvents++;
+
+    // The key is physically up from here on, whatever the pedals go on to do with the note
+    channelState[channel].keyState[key].keyIsDown = false;
+
     bool foundVoice[n_scenes];
     for (int sc = 0; sc < n_scenes; ++sc)
     {
@@ -1274,15 +1289,30 @@ void SurgeSynthesizer::releaseNote(char channel, char key, char velocity, int32_
         break;
     }
 
-    bool noHold = !channelState[channel].hold;
-    if (mpeEnabled)
-        noHold = noHold && !channelState[0].hold;
+    bool heldBySustain = isSustainPedalDown(channel);
+    bool heldBySostenuto = channelState[channel].keyState[key].sostenutoCaptured;
 
     for (int sc = 0; sc < n_scenes; ++sc)
     {
-        bool sceneNoHold = noHold;
         auto pm = storage.getPatch().scene[sc].polymode.val.i;
-        if (!sceneNoHold && !mpeEnabled && storage.monoPedalMode == RELEASE_IF_OTHERS_HELD &&
+
+        /*
+         * Latch mode is the degenerate case for pedals: it already holds every note
+         * until the next one arrives, so the sostenuto pedal is a no-op there.
+         * (The sustain pedal's long-standing latch behavior is deliberately unchanged.)
+         */
+        bool sostenutoHolds = heldBySostenuto && pm != pm_latch;
+        bool sceneNoHold = !heldBySustain && !sostenutoHolds;
+
+        /*
+         * RELEASE_IF_OTHERS_HELD exists because the sustain pedal holds notes the player
+         * never individually chose to hold, which makes a mono line sticky. A sostenuto
+         * capture set is chosen explicitly, so that reasoning does not transfer and we
+         * leave a sostenuto-held note alone here - that is what makes the captured note
+         * usable as an anchor the mono voice falls back to.
+         */
+        if (!sceneNoHold && !sostenutoHolds && !mpeEnabled &&
+            storage.monoPedalMode == RELEASE_IF_OTHERS_HELD &&
             (pm == pm_mono || pm == pm_mono_fp || pm == pm_mono_st || pm == pm_mono_st_fp))
         {
             /*
@@ -1292,7 +1322,8 @@ void SurgeSynthesizer::releaseNote(char channel, char key, char velocity, int32_
              */
             for (auto k = 127; k >= 0; k--) // search downwards
             {
-                if (k != key && channelState[channel].keyState[k].keystate)
+                // keyIsDown not keystate: a note the pedal is holding is not an anchor (#6620)
+                if (k != key && channelState[channel].keyState[k].keyIsDown)
                 {
                     sceneNoHold =
                         true; // This effects a release of current key because another key is down
@@ -1426,8 +1457,7 @@ void SurgeSynthesizer::releaseNotePostHoldCheck(int scene, char channel, char ke
                     }
                     else if (!mpeEnabled && storage.mapChannelToOctave)
                     {
-                        auto keyadj =
-                            SurgeVoice::channelKeyEquvialent(key, channel, mpeEnabled, &storage);
+                        auto keyadj = SurgeVoice::channelKeyEquivalent(key, channel, &storage);
 
                         int highest = -1, lowest = 128, latest = -1;
                         int highestadj = -100, lowestadj = 1000;
@@ -1440,8 +1470,7 @@ void SurgeSynthesizer::releaseNotePostHoldCheck(int scene, char channel, char ke
                             {
                                 if (channelState[ch].keyState[k].keystate)
                                 {
-                                    auto kadj = SurgeVoice::channelKeyEquvialent(k, ch, mpeEnabled,
-                                                                                 &storage);
+                                    auto kadj = SurgeVoice::channelKeyEquivalent(k, ch, &storage);
                                     if (kadj >= highestadj)
                                     {
                                         /*
@@ -1499,7 +1528,7 @@ void SurgeSynthesizer::releaseNotePostHoldCheck(int scene, char channel, char ke
                     else
                     { // MPE branch
                         int highest = -1, lowest = 128, latest = -1;
-                        int hichan, lowchan, latechan;
+                        int hichan{-1}, lowchan{-1}, latechan{-1};
                         int64_t lt = 0;
 
                         for (k = hikey; k >= lowkey && !do_switch; k--)
@@ -1568,9 +1597,12 @@ void SurgeSynthesizer::releaseNotePostHoldCheck(int scene, char channel, char ke
                          * velocity here is our release velocity. So grab the prior notes
                          * velocity since it is the best we have at this point.
                          */
-                        auto priorNoteVel =
-                            std::clamp((char)(v->modsources[ms_velocity]->get_output(0) * 128),
-                                       (char)0, (char)127);
+                        // get_output is normalised, so a full velocity note scales to
+                        // exactly 128, which does not fit in a char. Clamping after the
+                        // conversion is too late to help, so clamp while it is still an
+                        // int and narrow the result.
+                        auto priorNoteVel = (char)std::clamp(
+                            (int)(v->modsources[ms_velocity]->get_output(0) * 128), 0, 127);
                         v->uber_release();
 
                         // confirm that no notes are active
@@ -1583,11 +1615,19 @@ void SurgeSynthesizer::releaseNotePostHoldCheck(int scene, char channel, char ke
                             doNotifyEndedNote = false;
                             playVoice(scene, activateVoiceChannel, activateVoiceKey,
                                       priorNoteVel /* not velocity! */,
-                                      channelState[activateVoiceChannel].keyState[k].lastdetune,
+                                      channelState[activateVoiceChannel]
+                                          .keyState[activateVoiceKey]
+                                          .lastdetune,
                                       v->host_note_id, v->originating_host_key,
                                       v->originating_host_channel);
                             doNotifyEndedNote = true;
-                            v->state.gate = false;
+
+                            // playVoice may have reclaimed this very voice to sound the held
+                            // key, in which case the fake gate above has become a real one
+                            if (v->state.uberrelease)
+                            {
+                                v->state.gate = false;
+                            }
                         }
                     }
                 }
@@ -1651,8 +1691,7 @@ void SurgeSynthesizer::releaseNotePostHoldCheck(int scene, char channel, char ke
                     }
                     else if (!mpeEnabled && storage.mapChannelToOctave)
                     {
-                        auto keyadj =
-                            SurgeVoice::channelKeyEquvialent(key, channel, mpeEnabled, &storage);
+                        auto keyadj = SurgeVoice::channelKeyEquivalent(key, channel, &storage);
 
                         int highest = -1, lowest = 128, latest = -1;
                         int highestadj = -1000, lowestadj = 1000;
@@ -1665,8 +1704,7 @@ void SurgeSynthesizer::releaseNotePostHoldCheck(int scene, char channel, char ke
                             {
                                 if (channelState[ch].keyState[k].keystate)
                                 {
-                                    auto kadj = SurgeVoice::channelKeyEquvialent(k, ch, mpeEnabled,
-                                                                                 &storage);
+                                    auto kadj = SurgeVoice::channelKeyEquivalent(k, ch, &storage);
 
                                     if (kadj >= highestadj)
                                     {
@@ -1715,12 +1753,13 @@ void SurgeSynthesizer::releaseNotePostHoldCheck(int scene, char channel, char ke
 
                             v->state.channel = ch;
                             v->state.voiceChannelState = &channelState[ch];
+                            storage.last_channel[v->state.scene_id] = ch;
                         }
                     }
                     else
                     {
                         int highest = -1, lowest = 128, latest = -1;
-                        int hichan, lowchan, latechan;
+                        int hichan{-1}, lowchan{-1}, latechan{-1};
                         int64_t lt = 0;
 
                         for (k = hikey; k >= lowkey && !do_switch; k--)
@@ -1776,6 +1815,7 @@ void SurgeSynthesizer::releaseNotePostHoldCheck(int scene, char channel, char ke
                             // See the comment above at the other _st legato spot
                             v->state.channel = kchan;
                             v->state.voiceChannelState = &channelState[kchan];
+                            storage.last_channel[v->state.scene_id] = kchan;
                             // std::cout << _D(v->state.gate) << _D(v->state.key) <<
                             // _D(v->state.scene_id ) << std::endl;
                         }
@@ -1896,6 +1936,19 @@ void SurgeSynthesizer::updateHighLowKeys(int scene)
             latestC = midiKeyPressedForScene[scene][k];
             latest = k;
         }
+    }
+
+    // Publish the raw held keys for the oscilloscope's keytrack trigger. This is unconditional
+    // (unlike the modulation sources below, which are only meaningful when routed) because the
+    // scope has no way to ask for them to start being maintained.
+    {
+        auto &hk = storage.heldKeys[scene];
+
+        hk.lowest.store(lowest < 129 ? lowest : -1, std::memory_order_relaxed);
+        hk.highest.store(highest, std::memory_order_relaxed);
+        hk.latest.store(latest, std::memory_order_relaxed);
+        hk.latestOrder.store(latest >= 0 ? midiKeyPressedForScene[scene][latest] : 0,
+                             std::memory_order_relaxed);
     }
 
     float highestP = highest, lowestP = lowest, latestP = latest;
@@ -2029,6 +2082,7 @@ void SurgeSynthesizer::polyAftertouch(char channel, int key, int value)
 void SurgeSynthesizer::programChange(char channel, int value)
 {
     PCH = value;
+    patchSelectedFromFavorites = false;
 
     auto pid = storage.patchIdToMidiBankAndProgram[CC0][PCH];
     if (pid >= 0)
@@ -2109,7 +2163,7 @@ float int7ToBipolarFloat(int x)
         return (x - 64) * (1.f / 64.f);
     }
 
-    return 0;
+    return 0.f;
 }
 
 void SurgeSynthesizer::channelController(char channel, int cc, int value)
@@ -2188,6 +2242,11 @@ void SurgeSynthesizer::channelController(char channel, int cc, int value)
                 ->set_target(fval);
         }
 
+        if (storage.useSustainAsModulatorOnly)
+        {
+            break;
+        }
+
         sustainpedalCC = value;
         hasUpdatedMidiCC = true;
 
@@ -2203,41 +2262,44 @@ void SurgeSynthesizer::channelController(char channel, int cc, int value)
             channelState[channel].hold = value > 63;
         }
 
-        // OK in single mode, only purge scene 0, but in split or dual purge both, and in chsplit
-        // pick based on channel
-        switch (storage.getPatch().scenemode.val.i)
-        {
-        case sm_single:
-            purgeHoldbuffer(storage.getPatch().scene_active.val.i);
-            break;
-        case sm_split:
-        case sm_dual:
-            purgeHoldbuffer(0);
-            purgeHoldbuffer(1);
-            break;
-        case sm_chsplit:
-            if (mpeEnabled && channel == 0) // a control channel message
-            {
-                purgeHoldbuffer(0);
-                purgeHoldbuffer(1);
-            }
-            else
-            {
-                if (channel < ((int)(storage.getPatch().splitpoint.val.i / 8) + 1))
-                    purgeHoldbuffer(0);
-                else
-                    purgeHoldbuffer(1);
-            }
-            break;
-        }
+        purgeHoldbufferByScenemode(channel);
 
         return;
+    }
+    case 66:
+    {
+        /*
+         * Sostenuto pedal. This captures the set of keys held at the moment the pedal goes
+         * down and sustains only those until it is released; keys played afterwards are
+         * unaffected. Notes that the sustain pedal happens to be holding are deliberately
+         * NOT captured - only actually held keys are - which is what lets the two pedals be
+         * combined for voicing.
+         */
+        bool down = value > 63;
+        bool allChannels = storage.mapChannelToOctave || (mpeEnabled && channel == 0);
+
+        if (allChannels)
+        {
+            for (int c = 0; c < 16; c++)
+            {
+                setSostenutoPedal(c, down);
+            }
+        }
+        else
+        {
+            setSostenutoPedal(channel, down);
+        }
+
+        purgeHoldbufferByScenemode(channel);
+
+        break;
     }
     case 74:
     {
         if (mpeEnabled)
         {
-            channelState[channel].timbre = int7ToBipolarFloat(value);
+            channelState[channel].timbre =
+                mpeTimbreIsUnipolar ? (value / 127.f) : int7ToBipolarFloat(value);
             return;
         }
         break;
@@ -2306,6 +2368,7 @@ void SurgeSynthesizer::channelController(char channel, int cc, int value)
             storage.getPatch().param_ptr[learn_param_from_cc]->midictrl = cc_encoded;
             storage.getPatch().param_ptr[learn_param_from_cc]->midichan = channel;
             storage.getPatch().param_ptr[learn_param_from_cc]->miditakeover_status = sts_locked;
+            storage.markHostStateChanged();
 
             learn_param_from_cc = -1;
         }
@@ -2317,6 +2380,7 @@ void SurgeSynthesizer::channelController(char channel, int cc, int value)
         {
             storage.controllers[learn_macro_from_cc] = cc_encoded;
             storage.controllers_chan[learn_macro_from_cc] = channel;
+            storage.markHostStateChanged();
 
             learn_macro_from_cc = -1;
         }
@@ -2342,44 +2406,33 @@ void SurgeSynthesizer::channelController(char channel, int cc, int value)
             if (midiSoftTakeover && p->miditakeover_status != sts_locked)
             {
                 const auto pval = p->get_value_f01();
-                /*
-                std::cout << "Takeover " << p->get_full_name() << " " << pval << " " << fval
-                          << " " << p->miditakeover_status
-                          << std::endl;
-                          */
-
-                static constexpr float buffer = {1.5f / 127.f}; // 1.5 midi CCs away
+                static constexpr float buffer = {1.5f / 127.f}; // 1.5 MIDI CCs away
 
                 switch (p->miditakeover_status)
                 {
                 case sts_waiting_for_first_look:
                     if (fval < pval - buffer)
                     {
-                        // printf("wait for val below\n");
                         p->miditakeover_status = sts_waiting_below;
                     }
                     else if (fval > pval + buffer)
                     {
-                        // printf("wait for val above\n");
                         p->miditakeover_status = sts_waiting_above;
                     }
                     else
                     {
-                        // printf("wait for val locked\n");
                         p->miditakeover_status = sts_locked;
                     }
                     break;
                 case sts_waiting_below:
                     if (fval > pval - buffer)
                     {
-                        // printf("waiting below locked\n");
                         p->miditakeover_status = sts_locked;
                     }
                     break;
                 case sts_waiting_above:
                     if (fval < pval + buffer)
                     {
-                        // printf("waiting above locked\n");
                         p->miditakeover_status = sts_locked;
                     }
                     break;
@@ -2389,21 +2442,18 @@ void SurgeSynthesizer::channelController(char channel, int cc, int value)
 
                 if (p->miditakeover_status != sts_locked)
                 {
-                    // printf("not locked\n");
                     applyControl = false;
                 }
             }
 
             if (applyControl)
             {
-                // std::cout << "About to set parameter to " << fval << std::endl;
-
                 this->setParameterSmoothed(i, fval);
 
                 // Notify audio thread param change listeners (OSC, e.g.)
-                // (which run on juce messenger thread)
+                // (which run on JUCE messenger thread)
                 for (const auto &it : audioThreadParamListeners)
-                    (it.second)(storage.getPatch().param_ptr[i]->oscName, fval);
+                    (it.second)(storage.getPatch().param_ptr[i]->oscName, fval, "");
 
                 int j = 0;
                 while (j < 7)
@@ -2496,11 +2546,88 @@ void SurgeSynthesizer::allNotesOff()
 #endif
 }
 
+bool SurgeSynthesizer::isSustainPedalDown(int channel) const
+{
+    if (channelState[channel].hold)
+    {
+        return true;
+    }
+
+    // In MPE the pedal arrives on the global channel and applies to every note
+    if (mpeEnabled && channelState[0].hold)
+    {
+        return true;
+    }
+
+    return false;
+}
+
+void SurgeSynthesizer::setSostenutoPedal(int channel, bool down)
+{
+    channelState[channel].sostenuto = down;
+
+    if (!down)
+    {
+        // Lifting the pedal simply drops the whole capture set; purgeHoldbuffer then
+        // releases anything which no longer has any pedal holding it.
+        for (int k = 0; k < 128; k++)
+        {
+            channelState[channel].keyState[k].sostenutoCaptured = false;
+        }
+
+        return;
+    }
+
+    /*
+     * Pressing the pedal captures exactly the keys which are physically down. Note that
+     * keystate cannot be used for this: it is not cleared when a key is released under a
+     * pedal, which is what keeps such a note in the mono fallback pool. Using it here would
+     * make sostenuto adopt every note the sustain pedal happens to be holding.
+     */
+    for (int k = 0; k < 128; k++)
+    {
+        channelState[channel].keyState[k].sostenutoCaptured =
+            channelState[channel].keyState[k].keyIsDown;
+    }
+}
+
+void SurgeSynthesizer::purgeHoldbufferByScenemode(int channel)
+{
+    // In single, split and dual mode purge both scenes, and in chsplit pick based on channel.
+    // releaseNote adds a held note to every scene's hold buffer, so single mode has to purge
+    // the inactive scene too; otherwise that buffer grows with every release under the pedal,
+    // and playNote, which walks every scene's buffer while the pedal is down, slows down the
+    // longer the patch is played.
+    switch (storage.getPatch().scenemode.val.i)
+    {
+    case sm_single:
+    case sm_split:
+    case sm_dual:
+        purgeHoldbuffer(0);
+        purgeHoldbuffer(1);
+        break;
+    case sm_chsplit:
+        if (mpeEnabled && channel == 0) // a control channel message
+        {
+            purgeHoldbuffer(0);
+            purgeHoldbuffer(1);
+        }
+        else
+        {
+            if (channel < ((int)(storage.getPatch().splitpoint.val.i / 8) + 1))
+                purgeHoldbuffer(0);
+            else
+                purgeHoldbuffer(1);
+        }
+        break;
+    }
+}
+
 void SurgeSynthesizer::purgeHoldbuffer(int scene)
 {
     std::list<HoldBufferItem> retainBuffer;
 
-    for (auto hp : holdbuffer[scene])
+    for (const auto &hp : holdbuffer[scene])
     {
         auto channel = hp.channel;
         auto key = hp.key;
@@ -2521,7 +2648,16 @@ void SurgeSynthesizer::purgeHoldbuffer(int scene)
         }
         else
         {
-            if (!channelState[0].hold && !channelState[channel].hold)
+            /*
+             * An entry leaves the buffer once no pedal holds it any more. Sostenuto is
+             * per key rather than per channel, and does not apply in latch mode.
+             */
+            auto polymode = storage.getPatch().scene[scene].polymode.val.i;
+            bool stillHeld =
+                channelState[0].hold || channelState[channel].hold ||
+                (polymode != pm_latch && channelState[channel].keyState[key].sostenutoCaptured);
+
+            if (!stillHeld)
             {
                 releaseNotePostHoldCheck(scene, channel, key, 127, hp.host_noteid);
             }
@@ -2565,15 +2701,33 @@ void SurgeSynthesizer::purgeDuplicateHeldVoicesInPolyMode(int scene, int channel
 
 void SurgeSynthesizer::stopSound()
 {
-    for (int i = 0; i < 16; i++)
+    /*
+     * A patch change wants the keyboard state to outlive the load so that the notes
+     * which were sounding can be replayed into the new patch, so it asks us to leave
+     * channelState alone. Note that this has to happen before the voices are freed
+     * below, since freeVoice() consults keystate to decide whether to hold back the
+     * note end for an ID the replay is going to reuse.
+     *
+     * Requiring halt_engine as well keeps that narrow: the state is only ever spared
+     * while the engine is explicitly halted for a load, so a stopSound() from anywhere
+     * else - the host suspending us, the bypass parameter - still clears everything
+     * even if a patch change is somehow in flight.
+     */
+    if (!preserveKeyStateOnStopSound || !halt_engine)
     {
-        channelState[i].hold = false;
-
-        for (int k = 0; k < 128; k++)
+        for (int i = 0; i < 16; i++)
         {
-            channelState[i].keyState[k].keystate = 0;
-            channelState[i].keyState[k].lastdetune = 0;
-            channelState[i].keyState[k].lastNoteIdForKey = -1;
+            channelState[i].hold = false;
+            channelState[i].sostenuto = false;
+
+            for (int k = 0; k < 128; k++)
+            {
+                channelState[i].keyState[k].keystate = 0;
+                channelState[i].keyState[k].lastdetune = 0;
+                channelState[i].keyState[k].lastNoteIdForKey = -1;
+                channelState[i].keyState[k].keyIsDown = false;
+                channelState[i].keyState[k].sostenutoCaptured = false;
+            }
         }
     }
 
@@ -2607,6 +2761,128 @@ void SurgeSynthesizer::stopSound()
     }
 
     memset(mControlInterpolatorUsed, 0, sizeof(bool) * num_controlinterpolators);
+}
+
+bool SurgeSynthesizer::beginPatchChangeNoteRetrigger()
+{
+    if (!storage.retriggerHeldNotesOnPatchChange)
+    {
+        return false;
+    }
+
+    preserveKeyStateOnStopSound = true;
+    suppressedNoteEndCount = 0;
+
+    /*
+     * Arm the replay now rather than when the load finishes. process() returns before it
+     * looks at this while the engine is halted, so the earliest it can fire is the first
+     * block of the new patch - and arming it up front means there is no window where the
+     * new patch is playing but the notes which were being held have not come back yet.
+     */
+    retriggerHeldNotesPending = true;
+
+    return true;
+}
+
+void SurgeSynthesizer::retriggerHeldNotesAfterPatchLoad()
+{
+    /*
+     * Clear these first: from here on we are making ordinary note ons, and any voice
+     * they steal should report its note end to the host in the usual way. Clearing the
+     * pending flag matters for the loads which run inline on the audio thread, which call
+     * us directly rather than waiting for process() to notice.
+     */
+    preserveKeyStateOnStopSound = false;
+    retriggerHeldNotesPending = false;
+
+    int n = 0;
+
+    for (int ch = 0; ch < 16; ++ch)
+    {
+        for (int k = 0; k < 128; ++k)
+        {
+            /*
+             * keystate, not keyIsDown: a note whose key came up while a pedal was down is
+             * still sounding, and since the pedals were preserved across the load too it
+             * is still ours to replay.
+             */
+            if (channelState[ch].keyState[k].keystate > 0 && n < (int)retriggerNotes.size())
+            {
+                retriggerNotes[n++] = {(int16_t)ch, (int16_t)k,
+                                       channelState[ch].keyState[k].voiceOrder,
+                                       channelState[ch].keyState[k].keyIsDown};
+            }
+        }
+    }
+
+    /*
+     * Replay in the order the notes were originally played, so that the mono modes land
+     * on the same note they would have if the chord had been played into the new patch
+     * by hand, and so that the earlier keys stay in the mono fallback pool.
+     */
+    std::sort(retriggerNotes.begin(), retriggerNotes.begin() + n,
+              [](const auto &a, const auto &b) { return a.order < b.order; });
+
+    for (int i = 0; i < n; ++i)
+    {
+        const auto ch = retriggerNotes[i].channel;
+        const auto k = retriggerNotes[i].key;
+        const auto &ks = channelState[ch].keyState[k];
+
+        playNote((char)ch, (char)k, (char)ks.keystate, ks.lastdetune, ks.lastNoteIdForKey);
+    }
+
+    /*
+     * Now let go of the keys which were not actually down, so that the notes a pedal was
+     * holding are held by that pedal again rather than by a key nobody is pressing. Going
+     * through releaseNote() rather than rebuilding the hold buffer by hand is what keeps
+     * the pedal, sostenuto and mono-fallback rules identical to the first time around.
+     *
+     * The original release velocity is not part of the keyboard state, so these replayed
+     * releases use zero. It only reaches a note which is still pedalled down, and only
+     * matters to the release velocity modulator, so it is not worth a wider struct.
+     */
+    for (int i = 0; i < n; ++i)
+    {
+        const auto ch = retriggerNotes[i].channel;
+        const auto k = retriggerNotes[i].key;
+
+        if (!retriggerNotes[i].wasKeyDown)
+        {
+            releaseNote((char)ch, (char)k, 0, channelState[ch].keyState[k].lastNoteIdForKey);
+        }
+    }
+
+    /*
+     * Finally, account for every note end we held back while the patch was loading. If a
+     * replayed voice picked the ID back up the host still sees one unbroken note; if not
+     * - the key was released during the load, or the new patch simply did not give it a
+     * voice - the host has to be told the note ended after all.
+     */
+    for (int i = 0; i < suppressedNoteEndCount; ++i)
+    {
+        const auto &sne = suppressedNoteEnds[i];
+        bool stillLive = false;
+
+        for (int sc = 0; sc < n_scenes && !stillLive; ++sc)
+        {
+            for (auto *v : voices[sc])
+            {
+                if (v->host_note_id == sne.note_id)
+                {
+                    stillLive = true;
+                    break;
+                }
+            }
+        }
+
+        if (!stillLive)
+        {
+            notifyEndedNote(sne.note_id, sne.key, sne.channel);
+        }
+    }
+
+    suppressedNoteEndCount = 0;
 }
 
 void SurgeSynthesizer::setSamplerate(float sr)
@@ -2775,6 +3051,10 @@ bool SurgeSynthesizer::setParameter01(long index, float value, bool external, bo
             release_if_latched[1] = true;
             release_anyway[0] = false;
             release_anyway[1] = false;
+            if (storage.getPatch().param_ptr[index]->val.i != oldval.i)
+            {
+                parameterInfoUpdated = true;
+            }
             break;
         case ct_polymode:
             if ((oldval.i == pm_latch) && (storage.getPatch().param_ptr[index]->val.i != pm_latch))
@@ -2808,6 +3088,10 @@ bool SurgeSynthesizer::setParameter01(long index, float value, bool external, bo
                  * ctor */
                 subtypep->val.i =
                     storage.subtypeMemory[typep->scene - 1][typep->ctrlgroup_entry][typep->val.i];
+            }
+            if (storage.getPatch().param_ptr[index]->val.i != oldval.i)
+            {
+                parameterInfoUpdated = true;
             }
             refresh_editor = true;
             break;
@@ -2850,6 +3134,10 @@ bool SurgeSynthesizer::setParameter01(long index, float value, bool external, bo
                 auto subp = storage.getPatch().param_ptr[index];
                 auto filterType = storage.getPatch().param_ptr[index - 1]->val.i;
                 auto maxIVal = sst::filters::fut_subcount[filterType];
+                if (filterType == sst::filters::FilterType::fut_cytomic_svf)
+                {
+                    maxIVal = sst::filters::FilterSubType::st_cytomic_allpass + 1;
+                }
                 if (maxIVal == 0)
                     subp->val.i = 0;
                 else
@@ -2868,6 +3156,10 @@ bool SurgeSynthesizer::setParameter01(long index, float value, bool external, bo
             if (p->val.i != oldval.i)
             {
                 int cge = p->ctrlgroup_entry;
+
+                // loadFx copies fxsync onto the live patch under this lock, and we are about to
+                // rewrite it from the UI thread, so take it too. See #6619.
+                std::lock_guard<std::mutex> g(fxSpawnMutex);
 
                 fxsync[cge].type.val.i = p->val.i;
 
@@ -2996,14 +3288,39 @@ bool SurgeSynthesizer::loadFx(bool initp, bool force_reload_all)
     {
         localSendFX[s] = false;
         bool something_changed = false;
-        if ((fxsync[s].type.val.i != storage.getPatch().fx[s].type.val.i) || force_reload_all ||
-            fx_reload[s])
+        bool full_reload = (fxsync[s].type.val.i != storage.getPatch().fx[s].type.val.i) ||
+                           force_reload_all || fx_reload[s];
+
+        if (!full_reload && fx_reload_user_data[s])
         {
+            fx_reload_user_data[s] = false;
+
+            if (fx[s])
+            {
+                std::lock_guard<std::mutex> g(fxSpawnMutex);
+                storage.getPatch().fx[s].user_data = fxsync[s].user_data;
+                fxsync[s].user_data.clear();
+                storage.getPatch().isDirty = true;
+                fx[s]->userDataChanged();
+            }
+        }
+
+        if (full_reload)
+        {
+            // The full reload takes the user data from fxsync too
+            fx_reload_user_data[s] = false;
             localSendFX[s] = true;
             storage.getPatch().isDirty = true;
             fx_reload[s] = false;
 
             std::lock_guard<std::mutex> g(fxSpawnMutex);
+
+            // unpublish before the delete, not after: an effect can hand its own members over
+            // as user data, and readers dereference it off the live parameter. See #6619
+            for (int j = 0; j < n_fx_params; j++)
+            {
+                storage.getPatch().fx[s].p[j].clear_user_data();
+            }
 
             fx[s].reset();
             /*if (!force_reload_all)*/ storage.getPatch().fx[s].type.val.i = fxsync[s].type.val.i;
@@ -3024,6 +3341,13 @@ bool SurgeSynthesizer::loadFx(bool initp, bool force_reload_all)
                 std::copy(std::begin(fxsync[s].p), std::end(fxsync[s].p),
                           std::begin(storage.getPatch().fx[s].p));
             }
+
+            // TODO: Just change this entire thing to a single copy operation? How about an atomic
+            // pointer swap or copy-on-write?
+            storage.getPatch().fx[s].user_data = fxsync[s].user_data;
+            // If we don't clear this out of the sync, it will hang around and pollute all FX data
+            // even if the sync's type changes.
+            fxsync[s].user_data.clear();
 
             fx[s].reset(spawn_effect(storage.getPatch().fx[s].type.val.i, &storage,
                                      &storage.getPatch().fx[s], storage.getPatch().globaldata));
@@ -3195,82 +3519,114 @@ bool SurgeSynthesizer::loadOscalgos()
         for (int i = 0; i < n_oscs; i++)
         {
             localResendOscParams[s][i] = false;
-            if (storage.getPatch().scene[s].osc[i].queue_type > -1)
+            auto &osc_st = storage.getPatch().scene[s].osc[i];
+            if (osc_st.queue_type > -1)
             {
                 algosChanged = true;
-                // clear assigned modulation if we change osc type, see issue #2224
-                if (storage.getPatch().scene[s].osc[i].queue_type !=
-                    storage.getPatch().scene[s].osc[i].type.val.i)
+                // clear assigned modulation, and echo to OSC if we change osc type, see issue #2224
+                if (osc_st.queue_type != osc_st.type.val.i)
                 {
                     clear_osc_modulation(s, i);
                 }
 
-                storage.getPatch().scene[s].osc[i].type.val.i =
-                    storage.getPatch().scene[s].osc[i].queue_type;
-                storage.getPatch().update_controls(false, &storage.getPatch().scene[s].osc[i]);
-                storage.getPatch().scene[s].osc[i].queue_type = -1;
+                // Notify audio thread param change listeners (OSC, e.g.)
+                // (which run on juce messenger thread)
+                std::stringstream sb;
+                sb << "/param/" << (char)('a' + s) << "/osc/" << i + 1 << "/type";
+                auto new_type = osc_st.queue_type;
+                for (const auto &it : audioThreadParamListeners)
+                    (it.second)(sb.str(), new_type, osc_type_names[new_type]);
+
+                osc_st.type.val.i = osc_st.queue_type;
+                storage.getPatch().update_controls(false, &osc_st);
+                osc_st.queue_type = -1;
                 switch_toggled_queued = true;
                 refresh_editor = true;
                 localResendOscParams[s][i] = true;
             }
 
-            TiXmlElement *e = (TiXmlElement *)storage.getPatch().scene[s].osc[i].queue_xmldata;
+            TiXmlElement *e = (TiXmlElement *)osc_st.queue_xmldata;
             if (e)
             {
                 storage.getPatch().isDirty = true;
 
                 for (int k = 0; k < n_osc_params; k++)
                 {
+                    std::string oname = osc_st.p[k].oscName;
+                    std::string sx = osc_st.p[k].get_name();
+
                     double d;
                     int j;
                     std::string lbl;
 
                     lbl = fmt::format("p{:d}", k);
 
-                    if (storage.getPatch().scene[s].osc[i].p[k].valtype == vt_float)
+                    if (osc_st.p[k].valtype == vt_float)
                     {
                         if (e->QueryDoubleAttribute(lbl.c_str(), &d) == TIXML_SUCCESS)
                         {
-                            storage.getPatch().scene[s].osc[i].p[k].val.f = (float)d;
+                            osc_st.p[k].val.f = (float)d;
+                            for (const auto &it : audioThreadParamListeners)
+                                (it.second)(oname, d, sx);
                         }
                     }
                     else
                     {
                         if (e->QueryIntAttribute(lbl.c_str(), &j) == TIXML_SUCCESS)
                         {
-                            storage.getPatch().scene[s].osc[i].p[k].val.i = j;
+                            osc_st.p[k].val.i = j;
+                            for (const auto &it : audioThreadParamListeners)
+                                (it.second)(oname, j, sx);
                         }
+                    }
+
+                    lbl = fmt::format("p{:d}_deactivated", k);
+
+                    if (e->QueryIntAttribute(lbl.c_str(), &j) == TIXML_SUCCESS)
+                    {
+                        osc_st.p[k].deactivated = j;
+                        for (const auto &it : audioThreadParamListeners)
+                            (it.second)(oname, j, sx);
                     }
 
                     lbl = fmt::format("p{:d}_deform_type", k);
 
                     if (e->QueryIntAttribute(lbl.c_str(), &j) == TIXML_SUCCESS)
                     {
-                        storage.getPatch().scene[s].osc[i].p[k].deform_type = j;
+                        osc_st.p[k].deform_type = j;
+                        for (const auto &it : audioThreadParamListeners)
+                            (it.second)(oname, j, sx);
                     }
 
                     lbl = fmt::format("p{:d}_extend_range", k);
 
                     if (e->QueryIntAttribute(lbl.c_str(), &j) == TIXML_SUCCESS)
                     {
-                        storage.getPatch().scene[s].osc[i].p[k].set_extend_range(j);
+                        osc_st.p[k].set_extend_range(j);
+                        for (const auto &it : audioThreadParamListeners)
+                            (it.second)(oname, j, sx);
                     }
                 }
 
                 int rt;
                 if (e->QueryIntAttribute("retrigger", &rt) == TIXML_SUCCESS)
                 {
-                    storage.getPatch().scene[s].osc[i].retrigger.val.b = rt;
+                    osc_st.retrigger.val.b = rt;
+                    std::stringstream sb;
+                    sb << "/param/" << (char)('a' + s) << "/osc/" << i + 1 << "/retrigger";
+                    std::string sx = rt > 0 ? "On" : "Off";
+                    for (const auto &it : audioThreadParamListeners)
+                        (it.second)(sb.str(), rt, sx);
                 }
 
                 /*
                  * Some oscillator types can change display when you change values
                  */
-                if (storage.getPatch().scene[s].osc[i].type.val.i == ot_modern)
+                if (osc_st.type.val.i == ot_modern)
                 {
                     refresh_editor = true;
                 }
-                storage.getPatch().scene[s].osc[i].queue_xmldata = 0;
+                osc_st.queue_xmldata = 0;
             }
         }
     }
@@ -3291,16 +3647,7 @@ bool SurgeSynthesizer::loadOscalgos()
 
 bool SurgeSynthesizer::isModulatorDistinctPerScene(modsources modsource) const
 {
-    if (modsource >= ms_lfo1 && modsource <= ms_slfo6)
-        return true;
-
-    if (modsource == ms_ampeg || modsource == ms_filtereg)
-        return true;
-
-    if (modsource == ms_lowest_key || modsource == ms_highest_key || modsource == ms_latest_key)
-        return true;
-
-    return false;
+    return ::isModulatorDistinctPerScene(modsource);
 }
 
 bool SurgeSynthesizer::isValidModulation(long ptag, modsources modsource) const
@@ -3556,6 +3903,14 @@ void SurgeSynthesizer::prepareModsourceDoProcess(int scenemask)
 {
     for (int scene = 0; scene < n_scenes; scene++)
     {
+        bool anyFormula{false};
+        for (auto &lfs : storage.getPatch().scene[scene].lfo)
+        {
+            if (lfs.shape.val.i == lt_formula)
+            {
+                anyFormula = true;
+            }
+        }
         if ((1 << scene) & scenemask)
         {
             for (int i = 0; i < n_modsources; i++)
@@ -3571,6 +3926,13 @@ void SurgeSynthesizer::prepareModsourceDoProcess(int scenemask)
                     }
                 }
                 storage.getPatch().scene[scene].modsource_doprocess[i] = setTo;
+
+                if (i == ms_pitchbend || i == ms_aftertouch || i == ms_modwheel || i == ms_breath ||
+                    i == ms_expression || i == ms_sustain || i == ms_lowest_key ||
+                    i == ms_highest_key || i == ms_latest_key)
+                {
+                    storage.getPatch().scene[scene].modsource_doprocess[i] |= anyFormula;
+                }
             }
 
             for (int j = 0; j < 3; j++)
@@ -3802,6 +4164,44 @@ int SurgeSynthesizer::getMaxModulationIndex(int scene, modsources modsource) con
     if (modsource == ms_random_unipolar)
         return 2;
     return 1;
+}
+
+std::vector<std::pair<int, int>> SurgeSynthesizer::getModulationsFromSource(int modsourceScene,
+                                                                            modsources modsource,
+                                                                            int minIndex) const
+{
+    std::vector<std::pair<int, int>> res;
+
+    auto collect = [&](const std::vector<ModulationRouting> &ml, int idBase, int listScene) {
+        for (const auto &mr : ml)
+        {
+            if (mr.source_id != modsource || mr.source_index < minIndex)
+            {
+                continue;
+            }
+
+            // A global routing carries its originating scene explicitly, since the target
+            // parameter has none; a scene level one is implied by the list it lives in. See #2285
+            if (listScene < 0 ? mr.source_scene != modsourceScene : listScene != modsourceScene)
+            {
+                continue;
+            }
+
+            res.emplace_back(mr.destination_id + idBase, mr.source_index);
+        }
+    };
+
+    collect(storage.getPatch().modulation_global, 0, -1);
+
+    for (int sc = 0; sc < n_scenes; ++sc)
+    {
+        auto idBase = storage.getPatch().scene_start[sc];
+
+        collect(storage.getPatch().scene[sc].modulation_voice, idBase, sc);
+        collect(storage.getPatch().scene[sc].modulation_scene, idBase, sc);
+    }
+
+    return res;
 }
 
 void SurgeSynthesizer::clearModulation(long ptag, modsources modsource, int modsourceScene,
@@ -4156,6 +4556,7 @@ void loadPatchInBackgroundThread(SurgeSynthesizer *sy)
     if (synth->has_patchid_file)
     {
         ppath = string_to_path(synth->patchid_file);
+        const auto asPreset = synth->patchid_file_isPreset.exchange(true);
         synth->has_patchid_file = false;
         had_patchid_file = true;
         synth->stopSound();
@@ -4176,7 +4577,9 @@ void loadPatchInBackgroundThread(SurgeSynthesizer *sy)
         }
         else
         {
-            synth->loadPatchByPath(synth->patchid_file, -1, path_to_string(ppath).c_str());
+            // The stem, not the whole path: this is the name the patch will be displayed under.
+            synth->loadPatchByPath(synth->patchid_file, -1, path_to_string(ppath.stem()).c_str(),
+                                   asPreset);
         }
     }
 
@@ -4215,6 +4618,9 @@ void SurgeSynthesizer::processAudioThreadOpsWhenAudioEngineUnavailable(bool dang
 
         auto lg = std::lock_guard<std::mutex>(patchLoadSpawnMutex);
 
+        const bool retriggerArmed =
+            (patchid_queue >= 0 || has_patchid_file) && beginPatchChangeNoteRetrigger();
+
         // if the audio processing is inactive, patchloading should occur anyway
         if (patchid_queue >= 0)
         {
@@ -4228,6 +4634,7 @@ void SurgeSynthesizer::processAudioThreadOpsWhenAudioEngineUnavailable(bool dang
         {
             auto p(string_to_path(patchid_file));
             auto s = path_to_string(p.stem());
+            const auto asPreset = patchid_file_isPreset.exchange(true);
             has_patchid_file = false;
 
             int ptid = -1, ct = 0;
@@ -4247,7 +4654,7 @@ void SurgeSynthesizer::processAudioThreadOpsWhenAudioEngineUnavailable(bool dang
             }
             else
             {
-                loadPatchByPath(patchid_file, -1, s.c_str());
+                loadPatchByPath(patchid_file, -1, s.c_str(), asPreset);
                 storage.lastLoadedPatch = p;
             }
             patchid_file[0] = 0;
@@ -4259,6 +4666,11 @@ void SurgeSynthesizer::processAudioThreadOpsWhenAudioEngineUnavailable(bool dang
         loadOscalgos();
 
         storage.perform_queued_wtloads();
+
+        if (retriggerArmed)
+        {
+            retriggerHeldNotesAfterPatchLoad();
+        }
     }
 }
 
@@ -4269,6 +4681,7 @@ void SurgeSynthesizer::resetStateFromTimeData()
     if (time_data.timeSigDenominator < 1)
         time_data.timeSigDenominator = 4;
     storage.songpos = time_data.ppqPos;
+    storage.isPlaying = time_data.isPlaying;
     if (time_data.tempo > 0)
     {
         storage.temposyncratio = time_data.tempo / 120.f;
@@ -4286,6 +4699,7 @@ void SurgeSynthesizer::enqueueFXOff(int whichFX)
     // this can come from the UI thread. I don't think we need the spawn mutex but we might
     std::lock_guard<std::mutex> lg(fxSpawnMutex);
     fxsync[whichFX].type.val.i = fxt_off;
+    fxsync[whichFX].user_data.clear();
     load_fx_needed = true;
 }
 
@@ -4356,9 +4770,11 @@ void SurgeSynthesizer::processControl()
 
     // TODO: FIX SCENE ASSUMPTION
     if (playA)
-        storage.getPatch().copy_scenedata(storage.getPatch().scenedata[0], 0); // -""-
+        storage.getPatch().copy_scenedata(storage.getPatch().scenedata[0],
+                                          storage.getPatch().scenedataOrig[0], 0); // -""-
     if (playB)
-        storage.getPatch().copy_scenedata(storage.getPatch().scenedata[1], 1);
+        storage.getPatch().copy_scenedata(storage.getPatch().scenedata[1],
+                                          storage.getPatch().scenedataOrig[1], 1);
 
     // TODO: FIX SCENE ASSUMPTION.
     // Prior to 1.1 we could play before or after copying modulation data but as we
@@ -4432,7 +4848,7 @@ void SurgeSynthesizer::processControl()
                     if (lms)
                     {
                         Surge::Formula::setupEvaluatorStateFrom(lms->formulastate,
-                                                                storage.getPatch());
+                                                                storage.getPatch(), s);
                     }
                 }
                 storage.getPatch().scene[s].modsources[ms_slfo1 + i]->process_block();
@@ -4519,10 +4935,6 @@ void SurgeSynthesizer::process()
 #endif
     processRunning = 0;
 
-#if DEBUG
-    memset(endedHostNoteIds, 0, 512 * sizeof(int32_t));
-#endif
-
     auto process_start = std::chrono::high_resolution_clock::now();
 
     if (hostNoteEndedToPushToNextBlock)
@@ -4550,7 +4962,13 @@ void SurgeSynthesizer::process()
         mech::clear_block<BLOCK_SIZE>(output[1]);
         return;
     }
-    else if (patchid_queue >= 0 || has_patchid_file)
+
+    if (retriggerHeldNotesPending.exchange(false))
+    {
+        retriggerHeldNotesAfterPatchLoad();
+    }
+
+    if (patchid_queue >= 0 || has_patchid_file)
     {
         masterfade = max(0.f, masterfade - 0.05f);
         mfade = masterfade * masterfade;
@@ -4559,8 +4977,11 @@ void SurgeSynthesizer::process()
         {
             std::lock_guard<std::mutex> mg(patchLoadSpawnMutex);
             // spawn patch-loading thread
-            stopSound();
+            // halt first, so that stopSound() knows this is a patch change and can spare
+            // the keyboard state for the retrigger on the far side of the load
+            beginPatchChangeNoteRetrigger();
             halt_engine = true;
+            stopSound();
 
             /*
              * In theory, since we only spawn under a lock and the loading thread
@@ -4585,8 +5006,8 @@ void SurgeSynthesizer::process()
 
         if (masterfade < 0.0001f)
         {
-            releaseScene(0);
-            releaseScene(1);
+            stopSound();
+
             approachingAllSoundOff = false;
         }
     }
@@ -4605,7 +5026,7 @@ void SurgeSynthesizer::process()
     {
         mech::clear_block<BLOCK_SIZE_OS>(storage.audio_in[0]);
         mech::clear_block<BLOCK_SIZE_OS>(storage.audio_in[1]);
-        mech::clear_block<BLOCK_SIZE>(storage.audio_in_nonOS[1]);
+        mech::clear_block<BLOCK_SIZE>(storage.audio_in_nonOS[0]);
         mech::clear_block<BLOCK_SIZE>(storage.audio_in_nonOS[1]);
     }
 
@@ -4775,7 +5196,7 @@ void SurgeSynthesizer::process()
     }
 
     storage.modRoutingMutex.unlock();
-    polydisplay = vcount;
+    storage.activeVoiceCount = vcount;
 
     // TODO: FIX SCENE ASSUMPTION
     if (play_scene[0])
@@ -5026,6 +5447,7 @@ void SurgeSynthesizer::populateDawExtraState()
     des.isPopulated = true;
 
     des.oscPortIn = storage.oscPortIn;
+    des.oscPortInLastBound = storage.oscPortInLastBound;
     des.oscPortOut = storage.oscPortOut;
     des.oscIPAddrOut = storage.oscOutIP;
     des.oscStartIn = storage.oscStartIn;
@@ -5033,6 +5455,7 @@ void SurgeSynthesizer::populateDawExtraState()
 
     des.mpeEnabled = mpeEnabled;
     des.mpePitchBendRange = storage.mpePitchBendRange;
+    des.mpeTimbreIsUnipolar = mpeTimbreIsUnipolar;
 
     des.isDirty = storage.getPatch().isDirty;
 
@@ -5053,6 +5476,8 @@ void SurgeSynthesizer::populateDawExtraState()
     }
 
     des.mapChannelToOctave = storage.mapChannelToOctave;
+    des.transposeByTuningPeriod = storage.transposeByTuningPeriod;
+    des.oddsoundMTSActiveAsMain = storage.oddsound_mts_active_as_main;
 
     int n = n_global_params + (n_scene_params * n_scenes);
 
@@ -5093,6 +5518,7 @@ void SurgeSynthesizer::loadFromDawExtraState()
     mpeEnabled = des.mpeEnabled;
 
     storage.oscPortIn = des.oscPortIn;
+    storage.oscPortInLastBound = des.oscPortInLastBound;
     storage.oscPortOut = des.oscPortOut;
     storage.oscOutIP = des.oscIPAddrOut;
     storage.oscStartIn = des.oscStartIn;
@@ -5102,6 +5528,8 @@ void SurgeSynthesizer::loadFromDawExtraState()
     {
         storage.mpePitchBendRange = des.mpePitchBendRange;
     }
+
+    mpeTimbreIsUnipolar = des.mpeTimbreIsUnipolar;
 
     storage.getPatch().isDirty = des.isDirty;
 
@@ -5117,7 +5545,7 @@ void SurgeSynthesizer::loadFromDawExtraState()
         }
         catch (Tunings::TuningError &e)
         {
-            storage.reportError(e.what(), "Unable to restore tuning!");
+            storage.reportError(e.what(), "Tuning Restore Error");
             storage.retuneTo12TETScale();
         }
     }
@@ -5144,7 +5572,7 @@ void SurgeSynthesizer::loadFromDawExtraState()
         }
         catch (Tunings::TuningError &e)
         {
-            storage.reportError(e.what(), "Unable to restore mapping!");
+            storage.reportError(e.what(), "Mapping Restore Error");
             storage.remapToConcertCKeyboard();
         }
     }
@@ -5154,6 +5582,16 @@ void SurgeSynthesizer::loadFromDawExtraState()
     }
 
     storage.mapChannelToOctave = des.mapChannelToOctave;
+    storage.transposeByTuningPeriod = des.transposeByTuningPeriod;
+
+#ifndef SURGE_SKIP_ODDSOUND_MTS
+    // Only once the scale and mapping above are in place, so the session gets our tuning
+    // rather than the 12-TET table MTS_RegisterMaster() starts everyone off with
+    if (des.oddsoundMTSActiveAsMain && !storage.oddsound_mts_active_as_main)
+    {
+        storage.connect_as_oddsound_main();
+    }
+#endif
 
     int n = n_global_params + (n_scene_params * n_scenes);
     int nOld = n_global_params + n_scene_params;
@@ -5235,20 +5673,17 @@ void SurgeSynthesizer::swapMetaControllers(int c1, int c2)
 
             if (mv)
             {
-                int n = mv->size();
+                const int n = mv->size();
                 for (int i = 0; i < n; ++i)
                 {
-                    if (mv->at(i).source_id == ms_ctrl1 + c1)
+                    auto &mati = mv->at(i);
+                    if (mati.source_id == ms_ctrl1 + c1)
                     {
-                        auto q = mv->at(i);
-                        q.source_id = ms_ctrl1 + c2;
-                        mv->at(i) = q;
+                        mati.source_id = ms_ctrl1 + c2;
                     }
-                    else if (mv->at(i).source_id == ms_ctrl1 + c2)
+                    else if (mati.source_id == ms_ctrl1 + c2)
                     {
-                        auto q = mv->at(i);
-                        q.source_id = ms_ctrl1 + c1;
-                        mv->at(i) = q;
+                        mati.source_id = ms_ctrl1 + c1;
                     }
                 }
             }
@@ -5280,7 +5715,7 @@ void SurgeSynthesizer::changeModulatorSmoothing(Modulator::SmoothingMode m)
 void SurgeSynthesizer::reorderFx(int source, int target, FXReorderMode m)
 {
     if (source < 0 || source >= n_fx_slots || target < 0 || target >= n_fx_slots ||
-        source == target)
+        (source == target && m != FXReorderMode::NONE))
     {
         return;
     }
@@ -5294,6 +5729,7 @@ void SurgeSynthesizer::reorderFx(int source, int target, FXReorderMode m)
     fxmodsync[target].clear();
 
     fxsync[target].type.val.i = so.type.val.i;
+    fxsync[target].user_data = so.user_data;
 
     Effect *t_fx = spawn_effect(fxsync[target].type.val.i, &storage, &fxsync[target], 0);
 
@@ -5311,18 +5747,22 @@ void SurgeSynthesizer::reorderFx(int source, int target, FXReorderMode m)
         if (source == target)
         {
             fxsync[source].type.val.i = 0;
+            fxsync[source].user_data.clear();
             fxsync[target].type.val.i = 0;
+            fxsync[target].user_data.clear();
         }
     }
     break;
     case FXReorderMode::MOVE:
     {
         fxsync[source].type.val.i = 0;
+        fxsync[source].user_data.clear();
     }
     break;
     case FXReorderMode::SWAP:
     {
         fxsync[source].type.val.i = to.type.val.i;
+        fxsync[source].user_data = to.user_data;
 
         t_fx = spawn_effect(fxsync[source].type.val.i, &storage, &fxsync[source], 0);
 
@@ -5502,6 +5942,7 @@ void SurgeSynthesizer::reclaimVoiceFor(SurgeVoice *v, char key, char channel, ch
     auto priorNoteId = v->host_note_id;
     auto priorChannel = v->originating_host_channel;
     auto priorKey = v->originating_host_key;
+    auto priorVoiceChannel = v->state.channel;
 
     v->state.gate = true;
     v->state.key = key;
@@ -5514,12 +5955,14 @@ void SurgeSynthesizer::reclaimVoiceFor(SurgeVoice *v, char key, char channel, ch
     v->originating_host_key = host_originating_key;
 
     channelState[channel].keyState[key].voiceOrder = voiceCounter++;
+    storage.last_key[scene] = key;
+    storage.last_channel[scene] = channel;
 
     v->resetVelocity((unsigned int)velocity);
     v->restartAEGFEGAttack(aegStart, fegStart);
     v->retriggerLFOEnvelopes();
-    v->retriggerOSCWithIndependentAttacks();
-    v->resetPortamentoFrom(priorKey, channel);
+    v->retriggerOSC(resetToZero);
+    v->resetPortamentoFrom(priorKey, priorVoiceChannel);
 
     // Now end this note unless it is used by another scene
     bool endHostVoice = true;

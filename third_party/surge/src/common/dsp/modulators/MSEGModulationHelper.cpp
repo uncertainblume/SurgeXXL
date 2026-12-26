@@ -21,6 +21,7 @@
  */
 
 #include "MSEGModulationHelper.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include "DebugHelpers.h"
@@ -32,18 +33,548 @@ namespace Surge
 namespace MSEG
 {
 
-void rebuildCache(MSEGStorage *ms)
-{
-    forceToConstrainedNormalForm(ms);
+// ------------------------------------------------------------
+// Internal helpers
+// ------------------------------------------------------------
 
-    if (ms->loop_start > ms->n_activeSegments - 1)
+// Evaluate LINEAR or SCURVE shape at normalized phase frac in [0,1].
+static float evalLinAndSCurve(float frac, float v0, float v1, float cpv, bool isScurve,
+                              float df = 0.f)
+{
+    bool scurveMirrored = false;
+
+    if (isScurve)
     {
-        ms->loop_start = -1;
+        /* There is a pathological case here where the deform is non-zero but very small
+         * where this results in a floating point underflow. That is, if df is e1-7 then
+         * e^df - 1 is basically the last decimal place and you get floating point rounding
+         * quantization. So treat all deforms less than 1e-4 as zero.
+         *
+         * This is totally warranted because we work in float space.
+         * Remember e^x = 1 + x + x^2/2 + ... we are in a situation where df = 1e-4
+         * and adf = 1e-3 so adf^2 = 1e-6 == 0 at floating point. Safe to ignore on
+         * the scale of values of 1. So
+         *
+         * (e^(af)-1) / (e^a - 1)
+         * (1 + af - 1) / (1 + a - 1)
+         * = f
+         *
+         * or: to floating point precision any deform below 1e-4 is the same as no
+         * deform up to errors (and those errors are not what we want on the output).
+         *
+         * See issue #3708 for an example.
+         */
+        if (fabs(df) > 1e-4)
+        {
+            auto adf = df * 10;
+            frac = (exp(adf * frac) - 1) / (exp(adf) - 1);
+        }
+
+        if (frac > 0.5)
+        {
+            frac = 1 - (frac - 0.5) * 2;
+            scurveMirrored = true;
+        }
+        else
+        {
+            frac = frac * 2;
+        }
     }
 
-    if (ms->loop_end > ms->n_activeSegments - 1)
+    /*
+     * Alright so we have a functional form (e^ax-1)/(e^a-1) = y;
+     * We also know that since we have vertical only motion here x = 1/2 and y is where we want
+     * to hit ( specifically since we are generating a 0,1 line and cpv is -1,1 then
+     * here we get y = 0.5 * cpv + 0.5.
+     *
+     * Fine so lets show our work. I'm going to use X and V for now
+     *
+     * (e^aX-1)/(e^a-1) = V  @ x=1/2
+     * introduce Q = e^a/2
+     * (Q - 1) / ( Q^2 - 1 ) = V
+     * Q - 1 = V Q^2 - V
+     * V Q^2 - Q + ( 1-V ) = 0
+     *
+     * OK cool we know how to solve that (for V != 0)
+     *
+     * Q = (1 +/- sqrt( 1 - 4 * V * (1-V) )) / 2 V
+     *
+     * and since Q = e^a/2
+     *
+     * a = 2 * log(Q)
+     *
+     */
+
+    float V = 0.5 * cpv + 0.5;
+    float amul = 1;
+
+    if (V < 0.5)
     {
-        ms->loop_end = -1;
+        amul = -1;
+        V = 1 - V;
+    }
+
+    float disc = (1 - 4 * V * (1 - V));
+    float a = 0;
+
+    if (fabs(V) > 1e-3)
+    {
+        float Q = limit_range((1 - sqrt(disc)) / (2 * V), 0.00001f, 1000000.f);
+        a = amul * 2 * log(Q);
+    }
+
+    // OK so frac is the 0..1 line point
+    auto cpline = frac;
+
+    if (fabs(a) > 1e-3)
+    {
+        cpline = (exp(a * frac) - 1) / (exp(a) - 1);
+    }
+
+    if (!isScurve)
+    {
+        // This is the equivalent of LFOModulationSource.cpp::bend3
+        float dfa = -0.5f * limit_range(df, -3.f, 3.f);
+
+        float x = (2 * cpline - 1);
+        x = x - dfa * x * x + dfa;
+        x = x - dfa * x * x + dfa; // do twice because bend3 does it twice
+        cpline = 0.5 * (x + 1);
+    }
+    else
+    {
+        if (!scurveMirrored)
+        {
+            cpline *= 0.5;
+        }
+        else
+        {
+            cpline = 1.0 - 0.5 * cpline;
+        }
+    }
+
+    // cpline will still be 0..1 so now we need to transform it
+    return cpline * (v1 - v0) + v0;
+}
+
+// Evaluate QUAD_BEZIER at timeAlongSegment, given segment duration and the
+// stored (on-curve) control point (cpduration normalized 0..1, cpv absolute).
+static float evalBezier(float timeAlong, float duration, float v0, float v1, float cpdurNorm,
+                        float cpv, float df = 0.f)
+{
+    float cpt = cpdurNorm * duration;
+
+    // Guard: walk off exact midpoint to avoid degenerate quadratic
+    if (fabs(cpt - duration * 0.5f) < 1e-5f)
+    {
+        cpt += 1e-4f;
+    }
+
+    // Convert stored on-curve point to actual Bezier control point
+    float tp = duration * 0.5f;
+    float vp = (v1 - v0) * 0.5f + v0;
+    float dt = cpt - tp;
+    float dy = cpv - vp;
+    float px1 = tp + 2.f * dt; // actual control point time
+    float py1 = vp + 2.f * dy; // actual control point value
+
+    // Solve for Bezier parameter t from timeAlong
+    // (px2 - 2*px1)*t^2 + 2*px1*t - timeAlong = 0  (px0=0)
+    float px2 = duration;
+    float a = px2 - 2.f * px1;
+    float b = 2.f * px1;
+    float c = -timeAlong;
+    float disc = b * b - 4.f * a * c;
+
+    if (a == 0.f || disc < 0.f)
+    {
+        // Degenerate: fall back to linear
+        return (timeAlong / duration) * v1 + (1.f - timeAlong / duration) * v0;
+    }
+
+    float bt = (-b + sqrtf(disc)) / (2.f * a);
+
+    if (df < 0)
+    {
+        bt = pow(bt, 1.0 + df * 0.7);
+    }
+
+    if (df > 0)
+    {
+        bt = pow(bt, 1.0 + df * 3);
+    }
+
+    return (1.f - bt) * (1.f - bt) * v0 + 2.f * (1.f - bt) * bt * py1 + bt * bt * v1;
+}
+
+// Compute max absolute residual for a set of (time,value) samples against
+// a user-supplied eval function that takes normalized phase [0,1].
+// tStart/tEnd define the segment boundaries.
+template <std::invocable<float> EvalFn>
+static float maxResidual(std::span<const std::pair<float, float>> samples, float tStart, float tEnd,
+                         EvalFn eval)
+{
+    float duration = tEnd - tStart;
+    float maxR = 0.f;
+
+    for (auto &s : samples)
+    {
+        float frac = (duration > 1e-6f) ? (s.first - tStart) / duration : 0.f;
+        frac = std::clamp(frac, 0.f, 1.f);
+        float predicted = eval(frac);
+        float r = fabs(s.second - predicted);
+
+        if (r > maxR)
+        {
+            maxR = r;
+        }
+    }
+
+    return maxR;
+}
+
+// 1-D golden section search for minimum of f over [lo, hi].
+// https://en.wikipedia.org/wiki/Golden-section_search#Iterative_algorithm
+template <std::invocable<float> F>
+static float goldenSearch(F f, float lo, float hi, int iters = 30)
+{
+    constexpr float phi = 0.6180339887f; // 1 / golden_ratio
+    float c = hi - phi * (hi - lo);
+    float d = lo + phi * (hi - lo);
+    float fc = f(c), fd = f(d);
+
+    for (int i = 0; i < iters; ++i)
+    {
+        if (fc < fd)
+        {
+            hi = d;
+            d = c;
+            fd = fc;
+            c = hi - phi * (hi - lo);
+            fc = f(c);
+        }
+        else
+        {
+            lo = c;
+            c = d;
+            fc = fd;
+            d = lo + phi * (hi - lo);
+            fd = f(d);
+        }
+    }
+
+    return (lo + hi) * 0.5f;
+}
+
+static std::pair<float, float>
+fitBezierLeastSquares(std::span<const std::pair<float, float>> samples,
+                      std::span<const float> param, float v0, float v1, float tStart, float tEnd)
+{
+    float duration = tEnd - tStart;
+
+    // In time axis:
+    //   P0.x = 0 (local), P2.x = duration, seg_mid.x = duration/2
+    float segMidT = duration * 0.5f;
+    float numT = 0.f, denT = 0.f;
+
+    // In value axis:
+    //   P0.y = v0, P2.y = v1, seg_mid.y = (v0+v1)/2
+    float segMidV = (v0 + v1) * 0.5f;
+    float numV = 0.f, denV = 0.f;
+
+    for (size_t i = 0; i < samples.size(); ++i)
+    {
+        float u = param[i];
+        float w = 4.f * u * (1.f - u);
+
+        float localT = samples[i].first - tStart;
+        float fixedT =
+            (1.f - u) * (1.f - u) * 0.f + u * u * duration - 2.f * u * (1.f - u) * segMidT;
+        numT += w * (localT - fixedT);
+        denT += w * w;
+
+        float fixedV = (1.f - u) * (1.f - u) * v0 + u * u * v1 - 2.f * u * (1.f - u) * segMidV;
+        numV += w * (samples[i].second - fixedV);
+        denV += w * w;
+    }
+
+    float pxStored = (denT > 1e-8f) ? (numT / denT) : duration * 0.5f;
+    float pyStored = (denV > 1e-8f) ? (numV / denV) : (v0 + v1) * 0.5f;
+
+    return {(duration > 1e-6f) ? std::clamp(pxStored / duration, 0.f, 1.f) : 0.5f,
+            std::clamp(pyStored, -1.f, 1.f)};
+}
+
+// ------------------------------------------------------------
+
+FitResult fitSegment(std::span<const std::pair<float, float>> samples, float v0, float v1,
+                     float tStart, float tEnd)
+{
+    FitResult best;
+    best.maxResidual = std::numeric_limits<float>::max();
+    float duration = tEnd - tStart;
+
+    // ---- HOLD ----
+    {
+        float holdV = 0.f;
+
+        for (auto &s : samples)
+        {
+            holdV += s.second;
+        }
+
+        holdV /= samples.size();
+
+        float r = maxResidual(samples, tStart, tEnd, [&](float) { return holdV; });
+
+        if (r < best.maxResidual)
+        {
+            best = {MSEGStorage::segment::HOLD, 0.f, 0.5f, r};
+        }
+    }
+
+    // ---- LINEAR ----
+    {
+        auto costFn = [&](float cpv) {
+            return maxResidual(samples, tStart, tEnd, [&](float frac) {
+                return evalLinAndSCurve(frac, v0, v1, cpv, false);
+            });
+        };
+
+        // scale down the control point value depending on length of the segment
+        // prevents over-exponential fits when we have sparse input data
+        // but still allows wider range for curve fitting dense spans
+        float cpvRange = std::min(1.f, (float)(samples.size() - 1) / 10.f);
+        float cpv = goldenSearch(costFn, -cpvRange, cpvRange);
+        float r = costFn(cpv);
+
+        if (r < best.maxResidual)
+        {
+            best = {MSEGStorage::segment::LINEAR, cpv, 0.5f, r};
+        }
+    }
+
+    const bool enoughSamplesForComplex = samples.size() >= 5;
+
+    if (enoughSamplesForComplex)
+    {
+        // ---- SCURVE ----
+        {
+            auto costFn = [&](float cpv) {
+                return maxResidual(samples, tStart, tEnd, [&](float frac) {
+                    return evalLinAndSCurve(frac, v0, v1, cpv, true);
+                });
+            };
+            float cpv = goldenSearch(costFn, -1.f, 1.f);
+            float r = costFn(cpv);
+
+            if (r < best.maxResidual)
+            {
+                best = {MSEGStorage::segment::SCURVE, cpv, 0.5f, r};
+            }
+        }
+
+        // ---- QUAD_BEZIER (least-squares for on-curve control point) ----
+        {
+            // The stored control point is an on-curve point (user sees it pass through here).
+            // We fit (cpdurNorm, cpv) directly in the segment's local coordinate system.
+            //
+            // Chord-length parameterisation: tᵢ proportional to cumulative arc length.
+            size_t n = samples.size();
+            std::vector<float> param(n);
+            param[0] = 0.f;
+
+            for (size_t i = 1; i < n; ++i)
+            {
+                float dt = samples[i].first - samples[i - 1].first;
+                float dv = samples[i].second - samples[i - 1].second;
+                param[i] = param[i - 1] + sqrtf(dt * dt + dv * dv);
+            }
+
+            float totalLen = param[n - 1];
+
+            if (totalLen > 1e-6f)
+            {
+                for (size_t i = 0; i < n; ++i)
+                {
+                    param[i] /= totalLen;
+                }
+            }
+
+            // For each sample at chord-param uᵢ, the Bezier value is:
+            //   B(uᵢ) = (1-uᵢ)² P0 + 2uᵢ(1-uᵢ) P1_actual + uᵢ² P2
+            //
+            // where P1_actual = segment_mid + 2*(P1_stored - segment_mid)
+            //                  = 2*P1_stored - segment_mid
+            //
+            // So B(uᵢ) = (1-uᵢ)² P0 + 2uᵢ(1-uᵢ)*(2*P1_stored - segment_mid) + uᵢ² P2
+            //
+            // The stored control point has two independent components: (px_stored, py_stored).
+            // Both appear linearly, so we can solve two independent 1-D weighted least squares:
+            //
+            //   weight_i = 4 * uᵢ * (1 - uᵢ)                (coefficient of P1_stored in B)
+            //   fixed_i  = (1-uᵢ)² * P0.x + uᵢ² * P2.x
+            //            - 2*uᵢ*(1-uᵢ) * seg_mid.x           (everything except P1_stored)
+            //   target_i = sample.x (for time) or sample.v (for value)
+            //
+            // Least squares: px_stored = Σ wᵢ*(targetᵢ - fixedᵢ) / Σ wᵢy
+            auto [cpdurNorm, cpv] = fitBezierLeastSquares(samples, param, v0, v1, tStart, tEnd);
+
+            float r = maxResidual(samples, tStart, tEnd, [&](float frac) {
+                return evalBezier(frac * duration, duration, v0, v1, cpdurNorm, cpv);
+            });
+
+            if (r < best.maxResidual)
+            {
+                best = {MSEGStorage::segment::QUAD_BEZIER, cpv, cpdurNorm, r};
+            }
+        }
+    }
+
+    return best;
+}
+
+void freehandRDP(std::span<const std::pair<float, float>> samples, float epsilon,
+                 float totalGestureDuration, std::vector<MSEGStorage::segment> &result)
+{
+    if (samples.size() <= 2)
+    {
+        // Base case: two points — emit one segment
+        float tStart = samples.front().first;
+        float tEnd = samples.back().first;
+        float v0 = samples.front().second;
+        float v1 = samples.back().second;
+        float timeSpan = samples.back().first - samples.front().first;
+        float valueSpan = fabs(samples.back().second - samples.front().second);
+
+        // A span is "nearly vertical" if its time width is tiny relative to
+        // the whole gesture duration, regardless of its own value span
+        if (timeSpan < totalGestureDuration * 0.02f)
+        {
+            MSEGStorage::segment seg{};
+            seg.duration = timeSpan;
+            seg.v0 = samples.front().second;
+            seg.cpv = 0.f;
+            seg.cpduration = 0.5f;
+            seg.type = MSEGStorage::segment::LINEAR;
+            seg.useDeform = true;
+            seg.invertDeform = false;
+            result.push_back(seg);
+            return;
+        }
+
+        FitResult fit = fitSegment(samples, v0, v1, tStart, tEnd);
+
+        MSEGStorage::segment seg{};
+        seg.duration = tEnd - tStart;
+        seg.v0 = v0;
+        seg.cpv = fit.cpv;
+        seg.cpduration = fit.cpduration;
+        seg.type = fit.type;
+        seg.useDeform = true;
+        seg.invertDeform = false;
+
+        result.push_back(seg);
+        return;
+    }
+
+    float tStart = samples.front().first;
+    float tEnd = samples.back().first;
+    float v0 = samples.front().second;
+    float v1 = samples.back().second;
+
+    // Try fitting the entire span first
+    FitResult fit = fitSegment(samples, v0, v1, tStart, tEnd);
+
+    if (fit.maxResidual <= epsilon)
+    {
+        // Whole span fits — emit one segment
+        MSEGStorage::segment seg{};
+        seg.duration = tEnd - tStart;
+        seg.v0 = v0;
+        seg.cpv = fit.cpv;
+        seg.cpduration = fit.cpduration;
+        seg.type = fit.type;
+        seg.useDeform = true;
+        seg.invertDeform = false;
+
+        result.push_back(seg);
+        return;
+    }
+
+    // Find the sample with maximum residual against the best fit — split there
+    float maxR = 0.f;
+    size_t splitIdx = (samples.size() - 1) / 2;
+    float duration = tEnd - tStart;
+
+    for (size_t i = 1; i < samples.size() - 1; ++i)
+    {
+        float frac = (duration > 1e-6f) ? (samples[i].first - tStart) / duration : 0.f;
+        frac = std::clamp(frac, 0.f, 1.f);
+
+        float predicted;
+        switch (fit.type)
+        {
+        case MSEGStorage::segment::HOLD:
+            predicted = v0;
+            break;
+        case MSEGStorage::segment::LINEAR:
+            predicted = evalLinAndSCurve(frac, v0, v1, fit.cpv, false);
+            break;
+        case MSEGStorage::segment::SCURVE:
+            predicted = evalLinAndSCurve(frac, v0, v1, fit.cpv, true);
+            break;
+        case MSEGStorage::segment::QUAD_BEZIER:
+            predicted = evalBezier(frac * duration, duration, v0, v1, fit.cpduration, fit.cpv);
+            break;
+        default:
+            predicted = (v1 - v0) * frac + v0;
+            break;
+        }
+
+        float r = fabs(samples[i].second - predicted);
+
+        if (r > maxR)
+        {
+            maxR = r;
+            splitIdx = i;
+        }
+    }
+
+    // Recurse on both halves
+    freehandRDP(samples.first(splitIdx + 1), epsilon, totalGestureDuration, result);
+    freehandRDP(samples.subspan(splitIdx), epsilon, totalGestureDuration, result);
+}
+
+void rebuildCache(MSEGStorage *ms)
+{
+    // lua and the editor write this too
+    if (ms->n_activeSegments < 0 || ms->n_activeSegments > max_msegs) [[unlikely]]
+    {
+        ms->n_activeSegments = std::clamp(ms->n_activeSegments, 0, max_msegs);
+    }
+
+    forceToConstrainedNormalForm(ms);
+
+    if (ms->loop_start != MSEGStorage::kLoopPointUnset && ms->loop_start > ms->n_activeSegments)
+    {
+        ms->loop_start = MSEGStorage::kLoopPointUnset;
+    }
+    if (ms->loop_end != MSEGStorage::kLoopPointUnset && ms->loop_end > ms->n_activeSegments - 1)
+    {
+        ms->loop_end = MSEGStorage::kLoopPointUnset;
+    }
+
+    // loop_start has no valid negative value; loop_end's only valid negative is
+    // -1 (point 0). Anything else negative is stale data — treat as unset so we
+    // never index segmentStart[-1].
+    if (ms->loop_start != MSEGStorage::kLoopPointUnset && ms->loop_start < 0)
+    {
+        ms->loop_start = MSEGStorage::kLoopPointUnset;
+    }
+    if (ms->loop_end != MSEGStorage::kLoopPointUnset && ms->loop_end < -1)
+    {
+        ms->loop_end = MSEGStorage::kLoopPointUnset;
     }
 
     float totald = 0;
@@ -105,14 +636,33 @@ void rebuildCache(MSEGStorage *ms)
 
     if (ms->n_activeSegments > 0)
     {
-        if (ms->loop_end >= 0)
+        // Resolve effective loop_end: unset → last seg, -1 → point 0 (duration 0)
+        if (ms->loop_end == MSEGStorage::kLoopPointUnset)
+        {
+            ms->durationToLoopEnd = ms->totalDuration; // default: full run before looping
+        }
+        else if (ms->loop_end == -1)
+        {
+            ms->durationToLoopEnd = 0; // loop ends at point 0
+        }
+        else
         {
             ms->durationToLoopEnd = ms->segmentEnd[ms->loop_end];
         }
 
-        ms->durationLoopStartToLoopEnd =
-            ms->segmentEnd[(ms->loop_end >= 0 ? ms->loop_end : ms->n_activeSegments - 1)] -
-            ms->segmentStart[(ms->loop_start >= 0 ? ms->loop_start : 0)];
+        // Effective segment indices for loop span
+        int le_idx = (ms->loop_end == MSEGStorage::kLoopPointUnset) ? ms->n_activeSegments - 1
+                     : (ms->loop_end == -1)                         ? -1 // handled below
+                                                                    : ms->loop_end;
+        int ls_idx = (ms->loop_start == MSEGStorage::kLoopPointUnset)
+                         ? 0
+                         : ms->loop_start; // may equal n_activeSegments (last point)
+
+        float loopEndTime = (le_idx < 0) ? 0.f : ms->segmentEnd[le_idx];
+        float loopStartTime =
+            (ls_idx >= ms->n_activeSegments) ? ms->totalDuration : ms->segmentStart[ls_idx];
+
+        ms->durationLoopStartToLoopEnd = loopEndTime - loopStartTime;
     }
 }
 
@@ -166,7 +716,8 @@ float valueAt(int ip, float fup, float df, MSEGStorage *ms, EvaluatorState *es, 
     }
     else
     {
-        if (ms->loop_end == -1 || ms->loop_end >= ms->n_activeSegments)
+        if (ms->loop_end == MSEGStorage::kLoopPointUnset ||
+            ms->loop_end >= ms->n_activeSegments - 1 || ms->loop_end < 0)
         {
             return es->releaseStartValue;
         }
@@ -179,7 +730,8 @@ float valueAt(int ip, float fup, float df, MSEGStorage *ms, EvaluatorState *es, 
         }
         else
         {
-            double adjustedPhase = up - es->releaseStartPhase + ms->segmentEnd[ms->loop_end];
+            double adjustedPhase = up - es->releaseStartPhase +
+                                   (ms->loop_end == -1 ? 0.0 : ms->segmentEnd[ms->loop_end]);
 
             // so now find the index
             idx = -1;
@@ -245,7 +797,8 @@ float valueAt(int ip, float fup, float df, MSEGStorage *ms, EvaluatorState *es, 
 
     // So are we in the gated release segment?
     if (es->loopState == EvaluatorState::RELEASING && ms->loopMode == MSEGStorage::GATED_LOOP &&
-        idx == ms->loop_end + 1)
+        ms->loop_end != MSEGStorage::kLoopPointUnset &&
+        idx == (ms->loop_end == -1 ? 0 : ms->loop_end + 1))
     {
         float cpratio = 0.5;
 
@@ -273,213 +826,18 @@ float valueAt(int ip, float fup, float df, MSEGStorage *ms, EvaluatorState *es, 
         if (lv0 == lv1)
         {
             es->timeAlongSegment = timeAlongSegment;
+            es->lastOutput = lv0;
             return lv0;
         }
 
         float frac = timeAlongSegment / r.duration;
-        float actualTime = frac;
-
-        /*
-         * Here is where they are the same. The S-Curve is just two copies of the
-         * deformed line, with one inverted, pushed to the next quadrant.
-         */
-        bool scurveMirrored = false;
-
-        if (r.type == MSEGStorage::segment::SCURVE)
-        {
-            /* There is a pathological case here where the deform is non-zero but very small
-             * where this results in a floating point underflow. That is, if df is e1-7 then
-             * e^df - 1 is basically the last decimal place and you get floating point rounding
-             * quantization. So treat all deforms less than 1e-4 as zero.
-             *
-             * This is totally warranted because we work in float space.
-             * Remember e^x = 1 + x + x^2/2 + ... we are in a situation where df = 1e-4
-             * and adf = 1e-3 so adf^2 = 1e-6 == 0 at floating point. Safe to ignore on
-             * the scale of values of 1. So
-             *
-             * (e^(af)-1) / (e^a - 1)
-             * (1 + af - 1) / (1 + a - 1)
-             * = f
-             *
-             * or: to floating point precision any deform below 1e-4 is the same as no
-             * deform up to errors (and those errors are not what we want on the output).
-             *
-             * See issue #3708 for an example.
-             */
-            if (fabs(df) > 1e-4)
-            {
-                // Deform moves the center point
-                auto adf = df * 10;
-                frac = (exp(adf * frac) - 1) / (exp(adf) - 1);
-            }
-
-            if (frac > 0.5)
-            {
-                frac = 1 - (frac - 0.5) * 2;
-                scurveMirrored = true;
-            }
-            else
-            {
-                frac = frac * 2;
-            }
-        }
-
-        // So we want to handle control points
-        auto cpd = r.cpv;
-
-        /*
-         * Alright so we have a functional form (e^ax-1)/(e^a-1) = y;
-         * We also know that since we have vertical only motion here x = 1/2 and y is where we want
-         * to hit ( specifically since we are generating a 0,1 line and cpv is -1,1 then
-         * here we get y = 0.5 * cpv + 0.5.
-         *
-         * Fine so lets show our work. I'm going to use X and V for now
-         *
-         * (e^aX-1)/(e^a-1) = V  @ x=1/2
-         * introduce Q = e^a/2
-         * (Q - 1) / ( Q^2 - 1 ) = V
-         * Q - 1 = V Q^2 - V
-         * V Q^2 - Q + ( 1-V ) = 0
-         *
-         * OK cool we know how to solve that (for V != 0)
-         *
-         * Q = (1 +/- sqrt( 1 - 4 * V * (1-V) )) / 2 V
-         *
-         * and since Q = e^a/2
-         *
-         * a = 2 * log(Q)
-         *
-         */
-
-        float V = 0.5 * r.cpv + 0.5;
-        float amul = 1;
-
-        if (V < 0.5)
-        {
-            amul = -1;
-            V = 1 - V;
-        }
-
-        float disc = (1 - 4 * V * (1 - V));
-        float a = 0;
-
-        if (fabs(V) > 1e-3)
-        {
-            float Q = limit_range((1 - sqrt(disc)) / (2 * V), 0.00001f, 1000000.f);
-            a = amul * 2 * log(Q);
-        }
-
-        // OK so frac is the 0,1 line point
-        auto cpline = frac;
-
-        if (fabs(a) > 1e-3)
-        {
-            cpline = (exp(a * frac) - 1) / (exp(a) - 1);
-        }
-
-        if (r.type == MSEGStorage::segment::LINEAR)
-        {
-            // This is the equivalent of LFOModulationSource.cpp::bend3
-            float dfa = -0.5f * limit_range(df, -3.f, 3.f);
-
-            float x = (2 * cpline - 1);
-            x = x - dfa * x * x + dfa;
-            x = x - dfa * x * x + dfa; // do twice because bend3 does it twice
-            cpline = 0.5 * (x + 1);
-        }
-
-        // OK and now we have to dup it if we are in s-curve
-        if (r.type == MSEGStorage::segment::SCURVE)
-        {
-            if (!scurveMirrored)
-            {
-                cpline *= 0.5;
-            }
-            else
-            {
-                cpline = 1.0 - 0.5 * cpline;
-            }
-        }
-
-        // cpline will still be 0,1 so now we need to transform it
-        res = cpline * (lv1 - lv0) + lv0;
+        bool isScurve = (r.type == MSEGStorage::segment::SCURVE);
+        res = evalLinAndSCurve(frac, lv0, lv1, r.cpv, isScurve, df);
         break;
     }
     case MSEGStorage::segment::QUAD_BEZIER:
     {
-        /*
-        ** First let's correct the control point so that the
-        ** user specified one is through the curve. This means
-        ** that the line from the center of the segment connecting
-        ** the endpoints to the control point pushes out 2x
-        */
-
-        float cpv = lcpv;
-        float cpt = r.cpduration * r.duration;
-
-        // If we are positioned exactly at the midpoint our calculation below to find time will fail
-        // so walk off a smidge
-        if (fabs(cpt - r.duration * 0.5) < 1e-5)
-        {
-            cpt += 1e-4;
-        }
-
-        // here's the midpoint along the connecting curve
-        float tp = r.duration / 2;
-        float vp = (lv1 - lv0) / 2 + lv0;
-
-        // The distance from tp,vp to cpt,cpv
-        float dt = (cpt - tp), dy = (cpv - vp);
-
-        cpv = vp + 2 * dy;
-        cpt = tp + 2 * dt;
-
-        // B = (1-t)^2 P0 + 2 t (1-t) P1 + t^2 P2
-        float ttarget = timeAlongSegment;
-        float px0 = 0, px1 = cpt, px2 = r.duration, py0 = lv0, py1 = cpv, py2 = lv1;
-
-        /*
-        ** OK so we want to find the bezier t corresponding to phase ttarget
-        **
-        ** (1-t)^2 px0 + 2 * (1-t) t px1 + t * t px2 = ttarget;
-        **
-        ** Luckily we know px0 = 0. So
-        **
-        ** 2 * ( 1-t ) * t * px1 + t * t * px2 - ttarget = 0;
-        ** 2 * t * px1 - 2 * t^2 * px1 + t^2 * px2 - ttarget = 0;
-        ** (px2 - 2 * px1) t^2 + 2 * px1 * t - ttarget = 0;
-        **
-        */
-        float a = px2 - 2 * px1;
-        float b = 2 * px1;
-        float c = -ttarget;
-        float disc = b * b - 4 * a * c;
-
-        if (a == 0 || disc < 0)
-        {
-            // This means we have a line between v0 and nv1
-            float frac = timeAlongSegment / r.duration;
-            res = frac * lv1 + (1 - frac) * lv0;
-        }
-        else
-        {
-            float t = (-b + sqrt(b * b - 4 * a * c)) / (2 * a);
-
-            if (df < 0)
-            {
-                t = pow(t, 1.0 + df * 0.7);
-            }
-            if (df > 0)
-            {
-                t = pow(t, 1.0 + df * 3);
-            }
-
-            /*
-            ** And now evaluate the bezier in y with that t
-            */
-            res = (1 - t) * (1 - t) * py0 + 2 * (1 - t) * t * py1 + t * t * py2;
-        }
-
+        res = evalBezier(timeAlongSegment, r.duration, lv0, lv1, r.cpduration, lcpv, df);
         break;
     }
     case MSEGStorage::segment::BUMP:
@@ -707,7 +1065,53 @@ float valueAt(int ip, float fup, float df, MSEGStorage *ms, EvaluatorState *es, 
 
         break;
     }
-    case MSEGStorage::segment::RESERVED:
+    case MSEGStorage::segment::RATCHET_1:
+    case MSEGStorage::segment::RATCHET_2:
+    case MSEGStorage::segment::RATCHET_3:
+    case MSEGStorage::segment::RATCHET_4:
+    case MSEGStorage::segment::RATCHET_5:
+    case MSEGStorage::segment::RATCHET_6:
+    case MSEGStorage::segment::RATCHET_7:
+    case MSEGStorage::segment::RATCHET_8:
+    {
+        const auto numRatchets = (int)r.type - (int)MSEGStorage::segment::RATCHET_1 + 1;
+        const float frac = timeAlongSegment / r.duration;
+
+        // identify the discrete start time of the current ratchet
+        const float totalFrac = frac * numRatchets;
+        const float ratchetIdx = std::floor(totalFrac);
+        const float ratchetStartFrac = ratchetIdx / numRatchets;
+        float localFrac = totalFrac - ratchetIdx;
+
+        // calculate global envelope at the start of each ratchet
+        const float cpX = std::clamp(r.cpduration, 0.0001f, 0.9999f);
+        float startEnv = 0.0f;
+
+        if (ratchetStartFrac < cpX)
+            startEnv = lv0 + (lcpv - lv0) * (ratchetStartFrac / cpX);
+        else
+            startEnv = lcpv + (lv1 - lcpv) * ((ratchetStartFrac - cpX) / (1.0f - cpX));
+
+        // Force the final sample to connect cleanly to the next segment
+        if (frac >= 1.0f)
+            localFrac = lv1;
+
+        // Deform swings exponential factor k between 12 and 0, with k ≈ 3 at Deform = 0
+        float k = 3.0f;
+
+        if (df < 0.f)
+            k += abs(df) * 9.f;
+        else if (df > 0.f)
+            k -= df * 2.999f;
+
+        // exponential charge formula
+        float curve = (1.0f - exp(-k * localFrac)) / (1.0f - exp(-k));
+
+        res = startEnv + (lv1 - startEnv) * curve;
+
+        break;
+    }
+    case MSEGStorage::segment::NONE:
         // Should never occur
         break;
     }
@@ -767,8 +1171,12 @@ int timeToSegment(MSEGStorage *ms, double t, bool ignoreLoops, float &amountAlon
     else
     {
         // The loop case is more tedious
-        int le = (ms->loop_end >= 0 ? ms->loop_end : ms->n_activeSegments - 1);
-        int ls = (ms->loop_start >= 0 ? ms->loop_start : 0);
+        int le = (ms->loop_end == MSEGStorage::kLoopPointUnset) ? ms->n_activeSegments - 1
+                 : (ms->loop_end == -1)                         ? -1 // zero-length at point 0
+                                                                : ms->loop_end;
+        int ls = (ms->loop_start == MSEGStorage::kLoopPointUnset)
+                     ? 0
+                     : ms->loop_start; // may be n_activeSegments
 
         // So are we before the first loop end point
         if (t <= ms->durationToLoopEnd)
@@ -781,8 +1189,17 @@ int timeToSegment(MSEGStorage *ms, double t, bool ignoreLoops, float &amountAlon
                     return i;
                 }
         }
-        else if (ms->loop_start > ms->loop_end && ms->loop_start >= 0 && ms->loop_end >= 0)
+        else if (ms->loop_start != MSEGStorage::kLoopPointUnset &&
+                 ms->loop_end != MSEGStorage::kLoopPointUnset && ms->loop_start > ms->loop_end)
         {
+            if (ms->loop_end < 0)
+            {
+                // loop_end == -1 means hold at point 0; clamp to start of segment 0
+                // to avoid segments[-1] OOB and division by zero in the loop below.
+                amountAlongSegment = 0;
+                return 0;
+            }
+
             // This basically means we just iterate around the loop_end endpoint which we do by
             // saying we are basically at the end point all the way along
             auto idx = ms->loop_end;
@@ -793,6 +1210,14 @@ int timeToSegment(MSEGStorage *ms, double t, bool ignoreLoops, float &amountAlon
         }
         else
         {
+            if (ms->durationLoopStartToLoopEnd <= 0)
+            {
+                // Zero-span loop with unset start: clamp to loop end point.
+                // Avoids divide-by-zero; segmentStart[0] is the safe anchor.
+                amountAlongSegment = 0;
+                return 0;
+            }
+
             double nt = t - ms->durationToLoopEnd;
             // OK so now we have a cycle which has length durationFromStartToEnd;
             double nup = nt / ms->durationLoopStartToLoopEnd;
@@ -852,27 +1277,20 @@ void insertAtIndex(MSEGStorage *ms, int insertIndex)
         nxt = 0;
     }
 
-    if (nxt == insertIndex)
-    {
-        ms->segments[insertIndex].cpv = ms->segments[nxt].v0 * 0.5;
-        ms->segments[insertIndex].cpduration = 0.125;
-    }
-    else
-    {
-        ms->segments[insertIndex].cpv = ms->segments[nxt].v0 * 0.5;
-        ms->segments[insertIndex].cpduration = 0.125;
-    }
+    ms->segments[insertIndex].cpv = ms->segments[nxt].v0 * 0.5;
+    ms->segments[insertIndex].cpduration = 0.125;
 
-    /*
-     * Handle the loops. We have just inserted at index so if start or end
-     * is later we need to push them out
-     */
-    if (ms->loop_start >= insertIndex)
+    // Handle the loops. We have just inserted at index so if start or end
+    // is later we need to push them out
+    if (ms->loop_start != MSEGStorage::kLoopPointUnset && ms->loop_start >= insertIndex &&
+        ms->loop_start != ms->n_activeSegments)
     {
         ms->loop_start++;
     }
 
-    if (ms->loop_end >= insertIndex - 1)
+    if (ms->loop_end != MSEGStorage::kLoopPointUnset &&
+        ms->loop_end >= 0 && // -1 (point 0) never shifts
+        ms->loop_end >= insertIndex - 1)
     {
         ms->loop_end++;
     }
@@ -908,6 +1326,9 @@ void insertBefore(MSEGStorage *ms, float t)
 
 void extendTo(MSEGStorage *ms, float t, float nv)
 {
+    // std::cout << "extendTo ENTRY: n_activeSegments=" << ms->n_activeSegments << " loop_start=" <<
+    // ms->loop_start << " loop_end=" << ms->loop_end << std::endl;
+
     if (ms->editMode == MSEGStorage::LFO)
     {
         return;
@@ -923,7 +1344,7 @@ void extendTo(MSEGStorage *ms, float t, float nv)
     // We want to keep the loop end at the same spot when we extend
     bool fixupLoopEnd = false;
 
-    if (ms->loop_end < 0 || ms->loop_end == ms->n_activeSegments - 1)
+    if (ms->loop_end == MSEGStorage::kLoopPointUnset || ms->loop_end == ms->n_activeSegments - 1)
     {
         fixupLoopEnd = true;
     }
@@ -937,6 +1358,9 @@ void extendTo(MSEGStorage *ms, float t, float nv)
             ms->loop_end = ms->n_activeSegments - 2;
         }
     }
+
+    // std::cout << "extendTo EXIT:  n_activeSegments=" << ms->n_activeSegments
+    //           << " loop_start=" << ms->loop_start << " loop_end=" << ms->loop_end << std::endl;
 
     auto sn = ms->n_activeSegments - 1;
 
@@ -960,14 +1384,7 @@ void extendTo(MSEGStorage *ms, float t, float nv)
 
     if (ms->endpointMode == MSEGStorage::EndpointMode::LOCKED)
     {
-        // The first point has to match where I just clicked. Adjust it and its control point
-        float cpdratio = 0.5;
-
-        if (ms->segments[0].duration > 0)
-        {
-            cpdratio = ms->segments[0].cpduration / ms->segments[0].duration;
-        }
-
+        // The first point has to match where I just clicked. Adjust it
         float cpvratio = 0.5;
 
         if (ms->segments[0].nv1 != ms->segments[0].v0)
@@ -977,7 +1394,6 @@ void extendTo(MSEGStorage *ms, float t, float nv)
         }
 
         ms->segments[0].v0 = nv;
-        ms->segments[0].cpduration = cpdratio * ms->segments[0].duration;
         ms->segments[0].cpv =
             (ms->segments[0].nv1 - ms->segments[0].v0) * cpvratio + ms->segments[0].v0;
     }
@@ -1082,7 +1498,6 @@ void unsplitSegment(MSEGStorage *ms, float t, bool wrapTime)
         return;
     }
 
-    float cpdratio = ms->segments[prior].cpduration / ms->segments[prior].duration;
     float cpvratio = 0.5;
 
     if (ms->segments[prior].nv1 != ms->segments[prior].v0)
@@ -1093,7 +1508,7 @@ void unsplitSegment(MSEGStorage *ms, float t, bool wrapTime)
 
     ms->segments[prior].duration += ms->segments[idx].duration;
     ms->segments[prior].nv1 = ms->segments[idx].nv1;
-    ms->segments[prior].cpduration = cpdratio * ms->segments[prior].duration;
+    ms->segments[prior].cpduration = ms->segments[prior].duration;
 
     for (int i = idx; i < ms->n_activeSegments - 1; ++i)
     {
@@ -1102,12 +1517,15 @@ void unsplitSegment(MSEGStorage *ms, float t, bool wrapTime)
 
     ms->n_activeSegments--;
 
-    if (ms->loop_start > idx)
+    if (ms->loop_start != MSEGStorage::kLoopPointUnset && ms->loop_start > idx &&
+        ms->loop_start > 0) // don't shift below 0
     {
         ms->loop_start--;
     }
 
-    if (ms->loop_end >= idx)
+    if (ms->loop_end != MSEGStorage::kLoopPointUnset &&
+        ms->loop_end >= 0 && // -1 (point 0) stays as-is
+        ms->loop_end >= idx)
     {
         ms->loop_end--;
     }
@@ -1150,12 +1568,15 @@ void deleteSegment(MSEGStorage *ms, int idx)
         rebuildCache(ms);
     }
 
-    if (ms->loop_start > idx)
+    if (ms->loop_start != MSEGStorage::kLoopPointUnset && ms->loop_start > idx &&
+        ms->loop_start > 0) // don't shift below 0
     {
         ms->loop_start--;
     }
 
-    if (ms->loop_end >= idx)
+    if (ms->loop_end != MSEGStorage::kLoopPointUnset &&
+        ms->loop_end >= 0 && // -1 (point 0) stays as-is
+        ms->loop_end >= idx)
     {
         ms->loop_end--;
     }
@@ -1179,6 +1600,13 @@ void resetControlPoint(MSEGStorage *ms, int idx)
     if (ms->segments[idx].type == MSEGStorage::segment::QUAD_BEZIER)
     {
         ms->segments[idx].cpv = 0.5 * (ms->segments[idx].v0 + ms->segments[idx].nv1);
+    }
+
+    if (ms->segments[idx].type >= MSEGStorage::segment::RATCHET_1 &&
+        ms->segments[idx].type <= MSEGStorage::segment::RATCHET_8)
+    {
+        ms->segments[idx].cpduration = 0.0;
+        ms->segments[idx].cpv = 1.0;
     }
 }
 
@@ -1654,13 +2082,6 @@ void adjustDurationShiftingSubsequent(MSEGStorage *ms, int idx, float dx, float 
 
     if (idx >= 0)
     {
-        auto rcv = 0.5;
-
-        if (ms->segments[idx].duration > 0)
-        {
-            rcv = ms->segments[idx].cpduration / ms->segments[idx].duration;
-        }
-
         float prior = ms->segments[idx].duration;
 
         adjustDurationInternal(ms, idx, dx, snap);
@@ -1668,8 +2089,6 @@ void adjustDurationShiftingSubsequent(MSEGStorage *ms, int idx, float dx, float 
         float after = ms->segments[idx].duration;
 
         durationChange = after - prior;
-
-        ms->segments[idx].cpduration = ms->segments[idx].duration * rcv;
     }
 
     if (ms->editMode == MSEGStorage::LFO)
@@ -1738,25 +2157,13 @@ void adjustDurationConstantTotalDuration(MSEGStorage *ms, int idx, float dx, flo
 
     if (prior >= 0)
     {
-        auto rcv = 0.5;
-
-        if (ms->segments[prior].duration > 0)
-        {
-            rcv = ms->segments[prior].cpduration / ms->segments[prior].duration;
-        }
-
         adjustDurationInternal(ms, prior, dx, snap, csum);
-        ms->segments[prior].cpduration = ms->segments[prior].duration * rcv;
         pd = ms->segments[prior].duration;
     }
 
     if (next < ms->n_activeSegments)
     {
-        auto rcv = ms->segments[next].cpduration / ms->segments[next].duration;
-
-        // offsetDuration( ms->segments[next].duration, -dx );
         ms->segments[next].duration = csum - pd;
-        ms->segments[next].cpduration = ms->segments[next].duration * rcv;
     }
 
     rebuildCache(ms);
@@ -1766,18 +2173,21 @@ void setLoopStart(MSEGStorage *ms, int seg)
 {
     ms->loop_start = seg;
 
-    if (ms->loop_end >= 0 && ms->loop_end < ms->loop_start)
+    if (ms->loop_end != MSEGStorage::kLoopPointUnset &&
+        ms->loop_end < ms->loop_start - 1) // allow equal (zero-length loop is valid)
     {
-        ms->loop_end = std::max(0, seg - 1);
+        ms->loop_end = std::max(-1, seg - 1); // -1 is now valid (point 0)
     }
 }
+
 void setLoopEnd(MSEGStorage *ms, int seg)
 {
     ms->loop_end = seg;
 
-    if (ms->loop_start >= 0 && ms->loop_start > ms->loop_end)
+    if (ms->loop_start != MSEGStorage::kLoopPointUnset &&
+        ms->loop_start > ms->loop_end + 1) // allow start == end+1 (zero-length)
     {
-        ms->loop_start = std::min(ms->n_activeSegments - 1, seg + 1);
+        ms->loop_start = std::min(ms->n_activeSegments, seg + 1); // n_activeSegments is now valid
     }
 }
 } // namespace MSEG

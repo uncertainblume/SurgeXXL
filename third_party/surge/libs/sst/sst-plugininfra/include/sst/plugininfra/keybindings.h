@@ -2,10 +2,10 @@
  * sst-plugininfra - an open source library of plugin infrastructure
  * built by Surge Synth Team.
  *
- * Copyright 2018-2024, various authors, as described in the GitHub
+ * Copyright 2018-2025, various authors, as described in the GitHub
  * transaction log.
  *
- * sst-effects is released under the MIT License. It has subordinate
+ * sst-plugininfra is released under the MIT License. It has subordinate
  * libraries with licenses as described in libs/
  *
  * All source in sst-plugininfra available at
@@ -52,7 +52,7 @@ template <typename FUNCS, int maxFunc, typename KEY /* = juce::KeyPress */> stru
     KeyMapManager(const fs::path &productPath, const std::string &productName,
                   const std::function<std::string(FUNCS)> &e2S,
                   const std::function<void(const std::string &, const std::string &)> &errHandle)
-        : enumToString(e2S), productPath(productPath), productName(productName)
+        : enumToString(e2S), productName(productName), productPath(productPath)
     {
         for (int i = 0; i < maxFunc; ++i)
         {
@@ -85,9 +85,9 @@ template <typename FUNCS, int maxFunc, typename KEY /* = juce::KeyPress */> stru
 
         bool active{true};
 
-        Binding(uint32_t mod, char tc) : type(TEXTCHAR), textChar(tc), modifier(mod) {}
-        Binding(uint32_t mod, int kc) : type(KEYCODE), keyCode(kc), modifier(mod) {}
-        Binding(int kc) : type(KEYCODE), keyCode(kc), modifier(NONE) {}
+        Binding(uint32_t mod, char tc) : type(TEXTCHAR), modifier(mod), textChar(tc) {}
+        Binding(uint32_t mod, int kc) : type(KEYCODE), modifier(mod), keyCode(kc) {}
+        Binding(int kc) : type(KEYCODE), modifier(NONE), keyCode(kc) {}
         Binding() {}
 
         bool operator==(const Binding &other) const
@@ -174,6 +174,10 @@ template <typename FUNCS, int maxFunc, typename KEY /* = juce::KeyPress */> stru
 
     std::map<FUNCS, Binding> bindings; // want this ordered for iteration display
     std::map<FUNCS, Binding> defaultBindings;
+
+    // when false only changed bindings are written, so later default changes still reach users
+    bool streamDefaultBindings{true};
+
     void clearBindings()
     {
         bindings.clear();
@@ -212,18 +216,29 @@ template <typename FUNCS, int maxFunc, typename KEY /* = juce::KeyPress */> stru
         auto c = el->FirstChildElement();
         while (c)
         {
-            FUNCS f;
-            if (stringToEnum.find(c->Attribute("function")) != stringToEnum.end())
+            // Attribute returns null when it isn't there, and stringToEnum is keyed
+            // by std::string, so looking up the result directly builds a string from
+            // nullptr. The textChar and keyCode reads further down this same loop
+            // already check before use.
+            const char *function = c->Attribute("function");
+
+            if (!function)
             {
-                f = stringToEnum[c->Attribute("function")];
-            }
-            else
-            {
-                std::cerr << "Ignoring binding for unknown element " << c->Attribute("function")
-                          << std::endl;
+                std::cerr << "Ignoring binding with no function" << std::endl;
                 c = c->NextSiblingElement();
                 continue;
             }
+
+            const auto fit = stringToEnum.find(function);
+
+            if (fit == stringToEnum.end())
+            {
+                std::cerr << "Ignoring binding for unknown element " << function << std::endl;
+                c = c->NextSiblingElement();
+                continue;
+            }
+
+            const FUNCS f = fit->second;
 
             if (bindings.find(f) == bindings.end())
                 bindings[f] = Binding();
@@ -267,6 +282,13 @@ template <typename FUNCS, int maxFunc, typename KEY /* = juce::KeyPress */> stru
 
         for (const auto &[f, b] : bindings)
         {
+            if (!streamDefaultBindings)
+            {
+                auto d = defaultBindings.find(f);
+                if (d != defaultBindings.end() && d->second == b)
+                    continue;
+            }
+
             TiXmlElement bx("binding");
             bx.SetAttribute("function", enumToString(f));
 

@@ -24,7 +24,6 @@
 #include "sst/basic-blocks/params/ParamMetadata.h"
 #include "sst/basic-blocks/dsp/BlockInterpolators.h"
 #include "sst/waveshapers.h"
-#include "sst/filters/HalfRateFilter.h"
 
 #include "../VoiceEffectCore.h"
 
@@ -36,36 +35,34 @@ namespace sst::voice_effects::waveshaper
 {
 template <typename VFXConfig> struct WaveShaper : core::VoiceEffectTemplateBase<VFXConfig>
 {
-    static constexpr const char *effectName{"WaveShaper"};
+    static constexpr const char *displayName{"WaveShaper"};
+    static constexpr const char *streamingName{"waveshaper-fx"};
 
     enum struct WaveShaperFloatParams : uint32_t
     {
         drive,
         bias,
         postgain,
+        highpass,
+        lowpass,
         num_params
     };
 
     enum struct WaveShaperIntParams : uint32_t
     {
         type,
-        oversample,
         num_params
     };
 
     static constexpr int numFloatParams{(int)WaveShaperFloatParams::num_params};
     static constexpr int numIntParams{(int)WaveShaperIntParams::num_params};
 
-    WaveShaper()
-        : core::VoiceEffectTemplateBase<VFXConfig>(), mHalfRateUp(6, true), mHalfRateDown(6, true)
-    {
-    }
+    WaveShaper() : core::VoiceEffectTemplateBase<VFXConfig>() {}
 
     ~WaveShaper() {}
 
     basic_blocks::params::ParamMetaData paramAt(int idx) const
     {
-        assert(idx >= 0 && idx < (int)WaveShaperFloatParams::num_params);
         using pmd = basic_blocks::params::ParamMetaData;
 
         switch ((WaveShaperFloatParams)idx)
@@ -75,7 +72,33 @@ template <typename VFXConfig> struct WaveShaper : core::VoiceEffectTemplateBase<
         case WaveShaperFloatParams::bias:
             return pmd().asPercentBipolar().withName("Bias");
         case WaveShaperFloatParams::postgain:
-            return pmd().asLinearDecibel().withName("Gain");
+            return pmd().asLinearDecibel().withName("Level");
+        case WaveShaperFloatParams::highpass:
+            if (keytrackOn)
+            {
+                return pmd()
+                    .asFloat()
+                    .withRange(-48, 48)
+                    .withName("Lo Cut Offset")
+                    .withShortName("Lo Cut")
+                    .withDefault(-48)
+                    .deactivatable()
+                    .withSemitoneFormatting();
+            }
+            return pmd().asAudibleFrequency().withDefault(-60).withName("Lo Cut").deactivatable();
+        case WaveShaperFloatParams::lowpass:
+            if (keytrackOn)
+            {
+                return pmd()
+                    .asFloat()
+                    .withRange(-48, 96)
+                    .withName("Hi Cut Offset")
+                    .withShortName("Hi Cut")
+                    .withDefault(48)
+                    .withSemitoneFormatting()
+                    .deactivatable();
+            }
+            return pmd().asAudibleFrequency().withDefault(70).withName("Hi Cut").deactivatable();
         default:
             break;
         }
@@ -104,8 +127,6 @@ template <typename VFXConfig> struct WaveShaper : core::VoiceEffectTemplateBase<
                 .withUnorderedMapFormatting(names)
                 .withDefault(1);
         }
-        case WaveShaperIntParams::oversample:
-            return pmd().asBool().withName("OverSample").withDefault(0);
         default:
             break;
         }
@@ -113,70 +134,29 @@ template <typename VFXConfig> struct WaveShaper : core::VoiceEffectTemplateBase<
         return pmd().asInt().withRange(0, 1).withName("Error");
     }
 
-    void initVoiceEffect() {}
+    void initVoiceEffect()
+    {
+        hpParamPrior = -9999.f;
+        lpParamPrior = -9999.f;
+    }
+    void initVoiceEffectPitch(float pitch)
+    {
+        auto hp = 440 * this->note_to_pitch_ignoring_tuning(
+                            this->getFloatParam((int)WaveShaperFloatParams::highpass) +
+                            pitch * keytrackOn);
+        auto lp = 440 * this->note_to_pitch_ignoring_tuning(
+                            this->getFloatParam((int)WaveShaperFloatParams::lowpass) +
+                            pitch * keytrackOn);
+
+        filters[0].setCoeff(filters::CytomicSVF::Mode::Highpass, hp, 0.f, this->getSampleRate());
+        filters[1].setCoeff(filters::CytomicSVF::Mode::Lowpass, lp, 0.f, this->getSampleRate());
+    }
     void initVoiceEffectParams() { this->initToParamMetadataDefault(this); }
 
     template <bool stereo>
-    void processInternalOS(float *datainL, float *datainR, float *dataoutL, float *dataoutR)
+    void processInternal(const float *const datainL, const float *const datainR, float *dataoutL,
+                         float *dataoutR)
     {
-        // Todo: Smooth
-        auto drv = this->dbToLinear(this->getFloatParam((int)WaveShaperFloatParams::drive));
-        auto bias = this->getFloatParam((int)WaveShaperFloatParams::bias);
-        auto gain = this->dbToLinear(this->getFloatParam((int)WaveShaperFloatParams::postgain));
-
-        mDriveLerpOS.newValue(drv);
-        mBiasLerpOS.newValue(bias);
-        mGainLerpOS.newValue(gain);
-
-        float inOSL alignas(16)[VFXConfig::blockSize * 2];
-        float inOSR alignas(16)[VFXConfig::blockSize * 2];
-        float outOSL alignas(16)[VFXConfig::blockSize * 2];
-        float outOSR alignas(16)[VFXConfig::blockSize * 2];
-
-        if (stereo)
-        {
-            mHalfRateUp.process_block_U2(datainL, datainR, inOSL, inOSR, VFXConfig::blockSize * 2);
-        }
-        else
-        {
-            mHalfRateUp.process_block_U2(datainL, datainL, inOSL, inOSR, VFXConfig::blockSize * 2);
-        }
-
-        float resa alignas(16)[4];
-        for (auto i = 0U; i < VFXConfig::blockSize * 2; ++i)
-        {
-            auto mdrv = _mm_set1_ps(mDriveLerpOS.v);
-
-            __m128 val;
-
-            val = _mm_set_ps(0.f, 0.f, 2 * inOSR[i] + mBiasLerpOS.v, 2 * inOSL[i] + mBiasLerpOS.v);
-            auto res = mWSOp(&mWss, val, mdrv);
-            res = _mm_mul_ps(res, _mm_set1_ps(mGainLerpOS.v));
-            _mm_store_ps(resa, res);
-            outOSL[i] = resa[0];
-            outOSR[i] = resa[1];
-            mDriveLerpOS.process();
-            mBiasLerpOS.process();
-            mGainLerpOS.process();
-        }
-
-        if (stereo)
-        {
-            mHalfRateDown.process_block_D2(outOSL, outOSR, VFXConfig::blockSize * 2, dataoutL,
-                                           dataoutR);
-        }
-        else
-        {
-            // Use the OS input as a scratch output buffer
-            mHalfRateDown.process_block_D2(outOSL, outOSR, VFXConfig::blockSize * 2, dataoutL,
-                                           inOSL);
-        }
-    }
-
-    template <bool stereo>
-    void processInternal(float *datainL, float *datainR, float *dataoutL, float *dataoutR)
-    {
-        // Todo: Smooth
         auto drv = this->dbToLinear(this->getFloatParam((int)WaveShaperFloatParams::drive));
         auto bias = this->getFloatParam((int)WaveShaperFloatParams::bias);
         auto gain = this->dbToLinear(this->getFloatParam((int)WaveShaperFloatParams::postgain));
@@ -188,21 +168,21 @@ template <typename VFXConfig> struct WaveShaper : core::VoiceEffectTemplateBase<
         float resa alignas(16)[4];
         for (auto i = 0U; i < VFXConfig::blockSize; ++i)
         {
-            auto mdrv = _mm_set1_ps(mDriveLerp.v);
+            auto mdrv = SIMD_MM(set1_ps)(mDriveLerp.v);
 
-            __m128 val;
+            SIMD_M128 val;
 
             if constexpr (stereo)
             {
-                val = _mm_set_ps(0.f, 0.f, datainR[i] + mBiasLerp.v, datainL[i] + mBiasLerp.v);
+                val = SIMD_MM(set_ps)(0.f, 0.f, datainR[i] + mBiasLerp.v, datainL[i] + mBiasLerp.v);
             }
             else
             {
-                val = _mm_set_ps(0.f, 0.f, 0.f, datainL[i] + mBiasLerp.v);
+                val = SIMD_MM(set_ps)(0.f, 0.f, 0.f, datainL[i] + mBiasLerp.v);
             }
             auto res = mWSOp(&mWss, val, mdrv);
-            res = _mm_mul_ps(res, _mm_set1_ps(mGainLerp.v));
-            _mm_store_ps(resa, res);
+            res = SIMD_MM(mul_ps)(res, SIMD_MM(set1_ps)(mGainLerp.v));
+            SIMD_MM(store_ps)(resa, res);
             dataoutL[i] = resa[0];
             if constexpr (stereo)
             {
@@ -214,9 +194,53 @@ template <typename VFXConfig> struct WaveShaper : core::VoiceEffectTemplateBase<
         }
     }
 
-    void processStereo(float *datainL, float *datainR, float *dataoutL, float *dataoutR,
-                       float pitch)
+    void setCoeffsHighpass(float pitch)
     {
+        auto hpParam =
+            this->getFloatParam((int)WaveShaperFloatParams::highpass) + pitch * keytrackOn;
+
+        if (hpParam != hpParamPrior)
+        {
+            auto hpFreq = 440.f * this->note_to_pitch_ignoring_tuning(hpParam);
+
+            filters[0].template setCoeffForBlock<VFXConfig::blockSize>(
+                sst::filters::CytomicSVF::Mode::Highpass, hpFreq, 0.5f,
+                VFXConfig::getSampleRateInv(this), 0.f);
+
+            hpParamPrior = hpParam;
+        }
+        else
+        {
+            filters[0].template retainCoeffForBlock<VFXConfig::blockSize>();
+        }
+    }
+
+    void setCoeffsLowpass(float pitch)
+    {
+        auto lpParam =
+            this->getFloatParam((int)WaveShaperFloatParams::lowpass) + pitch * keytrackOn;
+
+        if (lpParam != lpParamPrior)
+        {
+            auto lpFreq = 440.f * this->note_to_pitch_ignoring_tuning(lpParam);
+
+            filters[1].template setCoeffForBlock<VFXConfig::blockSize>(
+                sst::filters::CytomicSVF::Mode::Lowpass, lpFreq, 0.5f,
+                VFXConfig::getSampleRateInv(this), 0.f);
+
+            lpParamPrior = lpParam;
+        }
+        else
+        {
+            filters[1].template retainCoeffForBlock<VFXConfig::blockSize>();
+        }
+    }
+
+    void processStereo(const float *const datainL, const float *const datainR, float *dataoutL,
+                       float *dataoutR, float pitch)
+    {
+        bool hpActive = !this->getIsDeactivated((int)WaveShaperFloatParams::highpass);
+        bool lpActive = !this->getIsDeactivated((int)WaveShaperFloatParams::lowpass);
         namespace mech = sst::basic_blocks::mechanics;
 
         checkType();
@@ -228,36 +252,58 @@ template <typename VFXConfig> struct WaveShaper : core::VoiceEffectTemplateBase<
             return;
         }
 
-        if (mOversample)
+        if (hpActive)
         {
-            processInternalOS<true>(datainL, datainR, dataoutL, dataoutR);
+            setCoeffsHighpass(pitch);
+            filters[0].template processBlock<VFXConfig::blockSize>(datainL, datainR, dataoutL,
+                                                                   dataoutR);
         }
         else
         {
-            processInternal<true>(datainL, datainR, dataoutL, dataoutR);
+            mech::copy_from_to<VFXConfig::blockSize>(datainL, dataoutL);
+            mech::copy_from_to<VFXConfig::blockSize>(datainR, dataoutR);
+        }
+
+        processInternal<true>(dataoutL, dataoutR, dataoutL, dataoutR);
+
+        if (lpActive)
+        {
+            setCoeffsLowpass(pitch);
+            filters[1].template processBlock<VFXConfig::blockSize>(dataoutL, dataoutR, dataoutL,
+                                                                   dataoutR);
         }
     }
 
-    void processMonoToMono(float *datainL, float *dataoutL, float pitch)
+    void processMonoToMono(const float *const datainL, float *dataoutL, float pitch)
     {
+        bool hpActive = !this->getIsDeactivated((int)WaveShaperFloatParams::highpass);
+        bool lpActive = !this->getIsDeactivated((int)WaveShaperFloatParams::lowpass);
         namespace mech = sst::basic_blocks::mechanics;
 
         checkType();
 
         if (!mWSOp)
         {
-
             mech::copy_from_to<VFXConfig::blockSize>(datainL, dataoutL);
             return;
         }
 
-        if (mOversample)
+        if (hpActive)
         {
-            processInternalOS<false>(datainL, nullptr, dataoutL, nullptr);
+            setCoeffsHighpass(pitch);
+            filters[0].template processBlock<VFXConfig::blockSize>(datainL, dataoutL);
         }
         else
         {
-            processInternal<false>(datainL, nullptr, dataoutL, nullptr);
+            mech::copy_from_to<VFXConfig::blockSize>(datainL, dataoutL);
+        }
+
+        processInternal<false>(dataoutL, nullptr, dataoutL, nullptr);
+
+        if (lpActive)
+        {
+            setCoeffsLowpass(pitch);
+            filters[1].template processBlock<VFXConfig::blockSize>(dataoutL, dataoutL);
         }
     }
 
@@ -272,31 +318,44 @@ template <typename VFXConfig> struct WaveShaper : core::VoiceEffectTemplateBase<
             sst::waveshapers::initializeWaveshaperRegister(mWSType, R);
             for (int i = 0; i < sst::waveshapers::n_waveshaper_registers; ++i)
             {
-                mWss.R[i] = _mm_set1_ps(R[i]);
+                mWss.R[i] = SIMD_MM(set1_ps)(R[i]);
             }
-            mWss.init = _mm_cmpeq_ps(_mm_setzero_ps(), _mm_setzero_ps());
+            mWss.init = SIMD_MM(cmpeq_ps)(SIMD_MM(setzero_ps)(), SIMD_MM(setzero_ps)());
             mWSOp = sst::waveshapers::GetQuadWaveshaper(mWSType);
-        }
-        auto los = this->getIntParam((int)WaveShaperIntParams::oversample) != 0;
-        if (los != mOversample)
-        {
-            mOversample = los;
-            mHalfRateDown.reset();
-            mHalfRateUp.reset();
         }
     }
 
+    bool enableKeytrack(bool b)
+    {
+        auto res = (b != keytrackOn);
+        keytrackOn = b;
+        return res;
+    }
+    bool getKeytrack() const { return keytrackOn; }
+
+    bool checkParameterConsistency() const { return true; }
+
   protected:
+    bool keytrackOn{false};
+    float hpParamPrior = -9999.f;
+    float lpParamPrior = -9999.f;
     int mTypeParamVal{-1};
-    bool mOversample{false};
     sst::waveshapers::WaveshaperType mWSType;
     sst::waveshapers::QuadWaveshaperState mWss;
     sst::waveshapers::QuadWaveshaperPtr mWSOp{nullptr};
     sst::basic_blocks::dsp::lipol<float, VFXConfig::blockSize, true> mDriveLerp, mBiasLerp,
         mGainLerp;
-    sst::basic_blocks::dsp::lipol<float, VFXConfig::blockSize * 2, true> mDriveLerpOS, mBiasLerpOS,
-        mGainLerpOS;
-    sst::filters::HalfRate::HalfRateFilter mHalfRateUp, mHalfRateDown;
+    std::array<sst::filters::CytomicSVF, 2> filters;
+
+  public:
+    static constexpr int16_t streamingVersion{1};
+    static void remapParametersForStreamingVersion(int16_t streamedFrom, float *const fparam,
+                                                   int *const iparam)
+    {
+        // base implementation - we have never updated streaming
+        // input is parameters from stream version
+        assert(streamedFrom == 1);
+    }
 };
 } // namespace sst::voice_effects::waveshaper
 

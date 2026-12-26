@@ -62,6 +62,19 @@ template <typename FXConfig> struct Delay : core::EffectTemplateBase<FXConfig>
         dly_num_params,
     };
 
+    /*
+     * How the read tap behaves when the delay time changes, chosen per tap by the host
+     * and streamed as the time parameter's deform type. Distinct from TapRead below,
+     * which is an internal detail of how a single block is read.
+     */
+    enum delay_line_modes
+    {
+        dly_line_tape,
+        dly_line_clean,
+
+        num_dly_line_modes,
+    };
+
     enum delay_clipping_modes
     {
         dly_clipping_off,
@@ -74,12 +87,16 @@ template <typename FXConfig> struct Delay : core::EffectTemplateBase<FXConfig>
     };
 
     static constexpr int numParams{dly_num_params};
-    static constexpr const char *effectName{"delay"};
+    static constexpr const char *streamingName{"delay"};
+    static constexpr const char *displayName{"Dual Delay"};
 
     Delay(typename FXConfig::GlobalStorage *s, typename FXConfig::EffectStorage *e,
           typename FXConfig::ValueStorage *p)
         : core::EffectTemplateBase<FXConfig>(s, e, p), lp(s), hp(s)
     {
+        // Ensure template meets core effect concept
+        static_assert(core::ValidEffect<Delay>);
+
         // We should no longer need this
         mix.set_blocksize(FXConfig::blockSize);
         pan.set_blocksize(FXConfig::blockSize);
@@ -89,6 +106,20 @@ template <typename FXConfig> struct Delay : core::EffectTemplateBase<FXConfig>
 
     void suspendProcessing() { initialize(); }
     int getRingoutDecay() const { return -1; }
+    float silentSamplesLastCheck{-100000.f};
+    size_t silentSamplesVal{0};
+    size_t silentSamplesLength()
+    {
+        auto t1 = std::max(this->floatValue(dly_time_left) * this->temposyncRatio(dly_time_left),
+                           this->floatValue(dly_time_right) * this->temposyncRatio(dly_time_right));
+        if (t1 != silentSamplesLastCheck)
+        {
+            auto t = pow(2.f, t1);
+            this->silentSamplesVal = (size_t)(1.1 * t * this->sampleRate());
+            this->silentSamplesLastCheck = t1;
+        }
+        return silentSamplesVal;
+    }
     void onSampleRateChanged() { initialize(); }
 
     void initialize();
@@ -100,10 +131,16 @@ template <typename FXConfig> struct Delay : core::EffectTemplateBase<FXConfig>
         switch (idx)
         {
         case dly_time_left:
-            return pmd().withName("Left").asEnvelopeTime();
+            return pmd().withName("Left").asEnvelopeTime().deformable().withDeformationCount(
+                num_dly_line_modes);
 
         case dly_time_right:
-            return pmd().withName("Right").asEnvelopeTime().deactivatable();
+            return pmd()
+                .withName("Right")
+                .asEnvelopeTime()
+                .deactivatable()
+                .deformable()
+                .withDeformationCount(num_dly_line_modes);
 
         case dly_feedback:
             return pmd()
@@ -156,7 +193,7 @@ template <typename FXConfig> struct Delay : core::EffectTemplateBase<FXConfig>
         case dly_mix:
             return pmd().withName("Mix").asPercent().withDefault(0.5f);
         case dly_width:
-            return pmd().withName("Width").asDecibelNarrow().withDefault(0.f);
+            return this->getWidthParam();
         }
         return {};
     }
@@ -168,6 +205,211 @@ template <typename FXConfig> struct Delay : core::EffectTemplateBase<FXConfig>
 
         return x * x * x;
     }
+
+    /*
+     * Repositioning the base delay time splices two unrelated points of the delay line
+     * together, so it is done as a crossfade between the outgoing and the incoming tap.
+     *
+     * The crossfade cannot be made transparent. Where the two taps hold correlated
+     * material the resultant amplitude across the fade is A * sqrt(1 + sin(2t) cos(p)),
+     * p being the phase difference between the taps, so a pair that lands in antiphase
+     * cancels at the midpoint no matter how long or short the fade is. What can be
+     * controlled is how often that happens, and that is set here by the geometry of the
+     * line rather than by a tuned threshold.
+     *
+     * The fade runs for half of the delay it is fading across, and a request arriving
+     * while a fade is in flight is ignored. Those two facts together are the whole
+     * policy: a retime is allowed immediately, but the next one cannot begin until the
+     * previous fade has run, so retimes under a sweep end up spaced by half a lap of the
+     * line. That falls out as roughly one retime per circulation, which both keeps the
+     * splices far apart and scales them with the delay, since a long delay can afford a
+     * graceful fade where the same fade over a 10 ms delay would swamp it.
+     *
+     * Nothing is swallowed by this: a small deliberate adjustment retimes at once, it
+     * just cannot be followed by another for a lap. setvars runs every block, so the
+     * first block after a fade completes picks up the newest base time anyway.
+     *
+     * Below about 20 ms of delay the lap stops being a useful rate limit, since retiming
+     * every few milliseconds chews the signal, so the fade length stops shrinking with it
+     * and holds at a floor instead.
+     */
+    struct CleanRetime
+    {
+        float active{0.f};
+        float outgoing{0.f};
+        int fadeRemaining{0};
+        float fadeWeight{1.f};
+        float fadeStep{0.f};
+
+        void instantize(float base)
+        {
+            active = base;
+            outgoing = base;
+            fadeRemaining = 0;
+            fadeWeight = 1.f;
+            fadeStep = 0.f;
+        }
+
+        void requestTarget(float base, int fadeLength)
+        {
+            if (fadeRemaining > 0)
+            {
+                return;
+            }
+
+            // don't retrigger on sub-sample jitter from tempo or modulation
+            if (std::fabs(base - active) < 0.5f)
+            {
+                return;
+            }
+
+            outgoing = active;
+            active = base;
+            fadeRemaining = fadeLength;
+            fadeWeight = 0.f;
+            fadeStep = 1.f / (float)fadeLength;
+        }
+    };
+
+    static constexpr float cleanFadeFraction{0.5f};
+    static constexpr float cleanFadeMinSeconds{0.01f};
+    static constexpr float cleanFadeMaxSeconds{0.5f};
+
+    // half a lap of the line, floored so very short delays don't retime every block
+    inline int cleanFadeSamples(float delaySamples) const
+    {
+        auto floorSamples = (int)(this->sampleRate() * cleanFadeMinSeconds);
+        auto cap = (int)(this->sampleRate() * cleanFadeMaxSeconds);
+
+        return std::clamp((int)(cleanFadeFraction * std::fabs(delaySamples)),
+                          std::max((int)FXConfig::blockSize, floorSamples), cap);
+    }
+
+    inline float readTap(const float *__restrict buf, float time, int k)
+    {
+        int i_dtime =
+            std::max((int)FXConfig::blockSize,
+                     std::min((int)time, (int)(max_delay_length - sincTable.FIRipol_N - 1)));
+        int rp = ((wpos - i_dtime + k) - sincTable.FIRipol_N) & (max_delay_length - 1);
+        int sincOffset = sincTable.FIRipol_N *
+                         std::clamp((int)(sincTable.FIRipol_M * (float(i_dtime + 1) - time)), 0,
+                                    sincTable.FIRipol_M - 1);
+
+        auto S = SIMD_MM(mul_ps)(SIMD_MM(load_ps)(&sincTable.sinctable1X[sincOffset]),
+                                 SIMD_MM(loadu_ps)(&buf[rp]));
+        S = SIMD_MM(add_ps)(
+            S, SIMD_MM(mul_ps)(SIMD_MM(load_ps)(&sincTable.sinctable1X[sincOffset + 4]),
+                               SIMD_MM(loadu_ps)(&buf[rp + 4])));
+        S = SIMD_MM(add_ps)(
+            S, SIMD_MM(mul_ps)(SIMD_MM(load_ps)(&sincTable.sinctable1X[sincOffset + 8]),
+                               SIMD_MM(loadu_ps)(&buf[rp + 8])));
+        S = mech::sum_ps_to_ss(S);
+
+        float res;
+        SIMD_MM(store_ss)(&res, S);
+
+        return res;
+    }
+
+    /*
+     * What the read loop does for one run of samples. This is not the line mode: Clean
+     * needs two of these, because a retime crossfade covers part of a block and the rest
+     * of it reads a single tap. Scoped so that it cannot be confused with, or assigned
+     * to, a delay_line_modes value.
+     */
+    enum class TapRead
+    {
+        Tape,
+        CleanSteady,
+        CleanFading,
+    };
+
+    /*
+     * Which of the three a sample needs is fixed for a whole run, so the choice is made
+     * once per block and the loop body carries no branch.
+     *
+     * The channel is a template parameter rather than an argument, and resist the urge to
+     * tidy that into passing the lag and fade state in as references. Reaching them
+     * through this is what lets the compiler prove the write to out cannot touch them; as
+     * parameters it has to reload and store fadeWeight and fadeRemaining every sample,
+     * and in the fading body, which already does two sinc reads, that measured 45% slower
+     * than simply leaving the branch in the loop.
+     */
+    template <int CH, TapRead RUN> inline void readRun(int from, int to, float *__restrict out)
+    {
+        auto &time = (CH == 0) ? timeL : timeR;
+        auto &modOffset = (CH == 0) ? modOffsetL : modOffsetR;
+        auto &clean = (CH == 0) ? cleanL : cleanR;
+        const float *__restrict buf = buffer[CH];
+
+        for (int k = from; k < to; ++k)
+        {
+            time.process();
+            modOffset.process();
+
+            if constexpr (RUN == TapRead::Tape)
+            {
+                out[k] = readTap(buf, time.v, k);
+            }
+            else if constexpr (RUN == TapRead::CleanSteady)
+            {
+                out[k] = readTap(buf, clean.active + modOffset.v, k);
+            }
+            else
+            {
+                /*
+                 * A linear fade rather than an equal power one. Equal power is the right
+                 * law for uncorrelated signals, but the two taps here read the same source
+                 * from one line, so they are correlated: their sum is
+                 * A * |g1 e^ip1 + g2 e^ip2|, which for a linear fade holds at A when the
+                 * taps are in phase and for an equal power fade rises to A * sqrt(2).
+                 * Since small retimes leave the taps nearly in phase, equal power would
+                 * put a level bump on almost every one of them.
+                 */
+                auto gainIn = clean.fadeWeight;
+                auto gainOut = 1.f - clean.fadeWeight;
+
+                clean.fadeWeight += clean.fadeStep;
+                clean.fadeRemaining--;
+
+                out[k] = gainIn * readTap(buf, clean.active + modOffset.v, k) +
+                         gainOut * readTap(buf, clean.outgoing + modOffset.v, k);
+            }
+        }
+    }
+
+    template <int CH> inline void readChannel(delay_line_modes lineMode, float *__restrict out)
+    {
+        // switched rather than tested against Clean, so that adding a line mode is a
+        // compiler warning here rather than a silent fall into Tape
+        switch (lineMode)
+        {
+        case dly_line_clean:
+            break;
+
+        case dly_line_tape:
+        case num_dly_line_modes:
+            readRun<CH, TapRead::Tape>(0, FXConfig::blockSize, out);
+
+            return;
+        }
+
+        auto &clean = (CH == 0) ? cleanL : cleanR;
+
+        // a fade can run out part way through a block, so the block splits at that point
+        auto fading = std::clamp(clean.fadeRemaining, 0, (int)FXConfig::blockSize);
+
+        if (fading > 0)
+        {
+            readRun<CH, TapRead::CleanFading>(0, fading, out);
+        }
+
+        if (fading < FXConfig::blockSize)
+        {
+            readRun<CH, TapRead::CleanSteady>(fading, FXConfig::blockSize, out);
+        }
+    }
+
     void setvars(bool b);
 
     /*
@@ -181,11 +423,25 @@ template <typename FXConfig> struct Delay : core::EffectTemplateBase<FXConfig>
     // Still don't have it here.
     static constexpr int max_delay_length{1 << 18};
     typename core::EffectTemplateBase<FXConfig>::lipol_ps_blocksz feedback, crossfeed, aligpan, pan,
-        mix, width;
+        mix, widthS, widthM;
     float buffer alignas(
         16)[2][max_delay_length + sst::basic_blocks::tables::SurgeSincTableProvider::FIRipol_N];
 
     sst::basic_blocks::dsp::SurgeLag<float, true> timeL{0.0001}, timeR{0.0001};
+
+    /*
+     * Clean mode splits the tap position into a base delay time, which is repositioned
+     * immediately when it changes, and the mod LFO offset, which keeps gliding so that
+     * Rate and Depth still produce chorus and flange. Since the lag is linear,
+     * lag(base + offset) == lag(base) + lag(offset), so running the offset through a lag
+     * at the same rate as timeL leaves the vibrato identical to Tape mode.
+     */
+    sst::basic_blocks::dsp::SurgeLag<float, true> modOffsetL{0.0001}, modOffsetR{0.0001};
+
+    CleanRetime cleanL, cleanR;
+
+    delay_line_modes lineModeL{dly_line_tape}, lineModeR{dly_line_tape};
+
     bool inithadtempo;
     float envf;
     int wpos;
@@ -194,6 +450,14 @@ template <typename FXConfig> struct Delay : core::EffectTemplateBase<FXConfig>
     float LFOval;
     bool LFOdirection, FBsign;
     // int ringout_time;
+  public:
+    static constexpr int16_t streamingVersion{1};
+    static void remapParametersForStreamingVersion(int16_t streamedFrom, float *const param)
+    {
+        // base implementation - we have never updated streaming
+        // input is parameters from stream version
+        assert(streamedFrom == 1);
+    }
 };
 
 template <typename FXConfig> inline void Delay<FXConfig>::initialize()
@@ -268,21 +532,78 @@ template <typename FXConfig> inline void Delay<FXConfig>::setvars(bool init)
 
     constexpr int FIRoffset{sst::basic_blocks::tables::SurgeSincTableProvider::FIRipol_N >> 1};
 
-    timeL.newValue(this->sampleRate() * this->temposyncRatioInv(dly_time_left) *
-                       this->noteToPitchIgnoringTuning(12 * this->floatValue(dly_time_left)) +
-                   LFOval - FIRoffset);
-    timeR.newValue(this->sampleRate() * this->temposyncRatioInv(isLinked) *
-                       this->noteToPitchIgnoringTuning(12 * this->floatValue(isLinked)) -
-                   LFOval - FIRoffset);
+    auto baseL = this->sampleRate() * this->temposyncRatioInv(dly_time_left) *
+                 this->noteToPitchIgnoringTuning(12 * this->floatValue(dly_time_left));
+    auto baseR = this->sampleRate() * this->temposyncRatioInv(isLinked) *
+                 this->noteToPitchIgnoringTuning(12 * this->floatValue(isLinked));
+
+    timeL.newValue(baseL + LFOval - FIRoffset);
+    timeR.newValue(baseR - LFOval - FIRoffset);
+
+    modOffsetL.newValue(LFOval);
+    modOffsetR.newValue(-LFOval);
+
+    /*
+     * The deform type arrives off the stream, so a patch written by a build that knows
+     * more line modes than this one lands here as an out of range int. Fall back to Tape
+     * deliberately rather than letting an unknown value pick a branch by arithmetic.
+     *
+     * When Right is linked to Left it follows Left's line mode, the same way it follows
+     * Left's delay time.
+     */
+    auto asLineMode = [](int deform) {
+        if (deform < 0 || deform >= num_dly_line_modes)
+        {
+            return dly_line_tape;
+        }
+
+        return (delay_line_modes)deform;
+    };
+
+    auto modeL = asLineMode(this->deformType(dly_time_left));
+    auto modeR = asLineMode(this->deformType(isLinked));
+
+    // entering Clean mode picks up wherever the gliding tap currently sits, so that
+    // choosing the mode crossfades from there instead of jumping
+    if (modeL != lineModeL && modeL == dly_line_clean)
+    {
+        cleanL.instantize(timeL.v - modOffsetL.v);
+    }
+
+    if (modeR != lineModeR && modeR == dly_line_clean)
+    {
+        cleanR.instantize(timeR.v - modOffsetR.v);
+    }
+
+    lineModeL = modeL;
+    lineModeR = modeR;
+
+    if (init)
+    {
+        cleanL.instantize(baseL - FIRoffset);
+        cleanR.instantize(baseR - FIRoffset);
+    }
+    else
+    {
+        float targetL = baseL - FIRoffset;
+        float targetR = baseR - FIRoffset;
+
+        // sized by the delay being moved to, since that is the lap the next retime has
+        // to wait out
+        cleanL.requestTarget(targetL, cleanFadeSamples(targetL));
+        cleanR.requestTarget(targetR, cleanFadeSamples(targetR));
+    }
 
     if (init)
     {
         timeL.instantize();
         timeR.instantize();
+        modOffsetL.instantize();
+        modOffsetR.instantize();
     }
 
     mix.set_target_smoothed(this->floatValue(dly_mix));
-    width.set_target_smoothed(this->dbToLinear(this->floatValue(dly_width)));
+    this->setWidthTarget(widthS, widthM, dly_width);
     pan.set_target_smoothed(std::clamp(this->floatValue(dly_input_channel), -1.f, 1.f));
 
     lp.coeff_LP2B(lp.calc_omega(this->floatValue(dly_highcut) / 12.0), 0.707);
@@ -292,10 +613,13 @@ template <typename FXConfig> inline void Delay<FXConfig>::setvars(bool init)
     {
         timeL.instantize();
         timeR.instantize();
+        modOffsetL.instantize();
+        modOffsetR.instantize();
         feedback.instantize();
         crossfeed.instantize();
         mix.instantize();
-        width.instantize();
+        widthS.instantize();
+        widthM.instantize();
         pan.instantize();
         lp.coeff_instantize();
         hp.coeff_instantize();
@@ -312,45 +636,8 @@ template <typename FXConfig> inline void Delay<FXConfig>::processBlock(float *da
         wbL alignas(16)[FXConfig::blockSize]; // wb = write-buffer
     float tbufferR alignas(16)[FXConfig::blockSize], wbR alignas(16)[FXConfig::blockSize];
 
-    for (k = 0; k < FXConfig::blockSize; k++)
-    {
-        timeL.process();
-        timeR.process();
-
-        int i_dtimeL =
-            std::max((int)FXConfig::blockSize,
-                     std::min((int)timeL.v, (int)(max_delay_length - sincTable.FIRipol_N - 1)));
-        int i_dtimeR =
-            std::max((int)FXConfig::blockSize,
-                     std::min((int)timeR.v, (int)(max_delay_length - sincTable.FIRipol_N - 1)));
-
-        int rpL = ((wpos - i_dtimeL + k) - sincTable.FIRipol_N) & (max_delay_length - 1);
-        int rpR = ((wpos - i_dtimeR + k) - sincTable.FIRipol_N) & (max_delay_length - 1);
-
-        int sincL = sincTable.FIRipol_N *
-                    std::clamp((int)(sincTable.FIRipol_M * (float(i_dtimeL + 1) - timeL.v)), 0,
-                               sincTable.FIRipol_M - 1);
-        int sincR = sincTable.FIRipol_N *
-                    std::clamp((int)(sincTable.FIRipol_M * (float(i_dtimeR + 1) - timeR.v)), 0,
-                               sincTable.FIRipol_M - 1);
-
-        __m128 L, R;
-        L = _mm_mul_ps(_mm_load_ps(&sincTable.sinctable1X[sincL]), _mm_loadu_ps(&buffer[0][rpL]));
-        L = _mm_add_ps(L, _mm_mul_ps(_mm_load_ps(&sincTable.sinctable1X[sincL + 4]),
-                                     _mm_loadu_ps(&buffer[0][rpL + 4])));
-        L = _mm_add_ps(L, _mm_mul_ps(_mm_load_ps(&sincTable.sinctable1X[sincL + 8]),
-                                     _mm_loadu_ps(&buffer[0][rpL + 8])));
-        L = sst::basic_blocks::mechanics::sum_ps_to_ss(L);
-        R = _mm_mul_ps(_mm_load_ps(&sincTable.sinctable1X[sincR]), _mm_loadu_ps(&buffer[1][rpR]));
-        R = _mm_add_ps(R, _mm_mul_ps(_mm_load_ps(&sincTable.sinctable1X[sincR + 4]),
-                                     _mm_loadu_ps(&buffer[1][rpR + 4])));
-        R = _mm_add_ps(R, _mm_mul_ps(_mm_load_ps(&sincTable.sinctable1X[sincR + 8]),
-                                     _mm_loadu_ps(&buffer[1][rpR + 8])));
-        R = sst::basic_blocks::mechanics::sum_ps_to_ss(R);
-
-        _mm_store_ss(&tbufferL[k], L);
-        _mm_store_ss(&tbufferR[k], R);
-    }
+    readChannel<0>(lineModeL, tbufferL);
+    readChannel<1>(lineModeR, tbufferR);
 
     // negative feedback
     if (FBsign)
@@ -423,7 +710,7 @@ template <typename FXConfig> inline void Delay<FXConfig>::processBlock(float *da
     }
 
     // scale width
-    this->applyWidth(tbufferL, tbufferR, width);
+    this->applyWidth(tbufferL, tbufferR, widthS, widthM);
 
     mix.fade_2_blocks_inplace(dataL, tbufferL, dataR, tbufferR, this->blockSize_quad);
 

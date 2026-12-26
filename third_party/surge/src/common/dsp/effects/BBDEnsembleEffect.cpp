@@ -20,6 +20,8 @@
  * https://github.com/surge-synthesizer/surge
  */
 
+#if !defined(_M_ARM64EC)
+
 #include "BBDEnsembleEffect.h"
 
 #include "sst/basic-blocks/mechanics/block-ops.h"
@@ -277,7 +279,7 @@ void BBDEnsembleEffect::process_sinc_delays(float *dataL, float *dataR, float de
 
         float waveshaperOuts alignas(16)[4];
 
-        _mm_store_ps(waveshaperOuts, waveshaperOutsVec);
+        SIMD_MM(store_ps)(waveshaperOuts, waveshaperOutsVec);
 
         L[s] = waveshaperOuts[0] + waveshaperOuts[1];
         R[s] = waveshaperOuts[2] + waveshaperOuts[3];
@@ -286,7 +288,7 @@ void BBDEnsembleEffect::process_sinc_delays(float *dataL, float *dataR, float de
         {
             for (int j = 0; j < 2; ++j)
             {
-                modlfos[j][i].post_process();
+                modlfos[j][i].process();
             }
         }
     }
@@ -306,10 +308,10 @@ void BBDEnsembleEffect::process(float *dataL, float *dataR)
 
     for (int i = 0; i < 3; ++i)
     {
-        modlfos[0][i].pre_process(Surge::ModControl::mod_sine, rate1, *pd_float[ens_lfo_depth1],
-                                  roff);
-        modlfos[1][i].pre_process(Surge::ModControl::mod_sine, rate2, *pd_float[ens_lfo_depth2],
-                                  roff);
+        modlfos[0][i].processStartOfBlock(Surge::ModControl::mod_sine, rate1,
+                                          *pd_float[ens_lfo_depth1], roff);
+        modlfos[1][i].processStartOfBlock(Surge::ModControl::mod_sine, rate2,
+                                          *pd_float[ens_lfo_depth2], roff);
 
         roff += onethird;
     }
@@ -322,8 +324,9 @@ void BBDEnsembleEffect::process(float *dataL, float *dataR)
     const auto delayScale =
         0.95f * delayCenterMs / (delay1Ms + delay2Ms); // make sure total delay is always positive
 
-    auto process_bbd_delays = [=](float *dataL, float *dataR, auto &delL1, auto &delL2, auto &delR1,
-                                  auto &delR2) {
+    auto process_bbd_delays = [this, delayScale, delayCenterMs](float *dataL, float *dataR,
+                                                                auto &delL1, auto &delL2,
+                                                                auto &delR1, auto &delR2) {
         // copy input data ("dry") to processed output ("wet)
         mech::copy_from_to<BLOCK_SIZE>(dataL, L);
         mech::copy_from_to<BLOCK_SIZE>(dataR, R);
@@ -388,7 +391,7 @@ void BBDEnsembleEffect::process(float *dataL, float *dataR)
 
             float waveshaperOuts alignas(16)[4];
 
-            _mm_store_ps(waveshaperOuts, waveshaperOutsVec);
+            SIMD_MM(store_ps)(waveshaperOuts, waveshaperOutsVec);
 
             L[s] = waveshaperOuts[0] + waveshaperOuts[1];
             R[s] = waveshaperOuts[2] + waveshaperOuts[3];
@@ -397,7 +400,7 @@ void BBDEnsembleEffect::process(float *dataL, float *dataR)
             {
                 for (int j = 0; j < 2; ++j)
                 {
-                    modlfos[j][i].post_process();
+                    modlfos[j][i].process();
                 }
             }
         }
@@ -445,7 +448,7 @@ void BBDEnsembleEffect::process(float *dataL, float *dataR)
     // scale width
     width.set_target_smoothed(clamp1bp(*pd_float[ens_width]));
 
-    applyWidth(L, R, width);
+    applyStereoWidth(L, R, width);
 
     mix.set_target_smoothed(clamp1bp(*pd_float[ens_mix]));
     mix.fade_2_blocks_inplace(dataL, L, dataR, R, BLOCK_SIZE_QUAD);
@@ -568,3 +571,5 @@ void BBDEnsembleEffect::handleStreamingMismatches(int streamingRevision,
         fxdata->p[ens_output_filter].deactivated = true;
     }
 }
+
+#endif

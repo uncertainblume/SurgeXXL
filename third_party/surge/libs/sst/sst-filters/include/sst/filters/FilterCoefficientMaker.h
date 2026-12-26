@@ -1,6 +1,21 @@
-#ifndef SST_FILTERS_FILTERCOEFFICIENTMAKER_H
-#define SST_FILTERS_FILTERCOEFFICIENTMAKER_H
+/*
+ * sst-filters - A header-only collection of SIMD filter
+ * implementations by the Surge Synth Team
+ *
+ * Copyright 2019-2025, various authors, as described in the GitHub
+ * transaction log.
+ *
+ * sst-filters is released under the Gnu General Public Licens
+ * version 3 or later. Some of the filters in this package
+ * originated in the version of Surge open sourced in 2018.
+ *
+ * All source in sst-filters available at
+ * https://github.com/surge-synthesizer/sst-filters
+ */
+#ifndef INCLUDE_SST_FILTERS_FILTERCOEFFICIENTMAKER_H
+#define INCLUDE_SST_FILTERS_FILTERCOEFFICIENTMAKER_H
 
+#include <type_traits>
 #include "sst/utilities/globals.h"
 #include "FilterConfiguration.h"
 #include "TuningProvider.h"
@@ -42,7 +57,8 @@ template <typename TuningProvider = detail::BasicTuningProvider> class FilterCoe
      * Note that frequency is expected in units of MIDI note number, with A440 = 0.
      */
     void MakeCoeffs(float Freq, float Reso, FilterType Type, FilterSubType SubType,
-                    TuningProvider *provider, bool tuningAdjusted);
+                    TuningProvider *provider, bool tuningAdjusted, float extra = 0.f,
+                    float extra2 = 0.f, float extra3 = 0.f);
 
     /**
      * Update the coefficients in a filter state.
@@ -68,6 +84,21 @@ template <typename TuningProvider = detail::BasicTuningProvider> class FilterCoe
     /** "Target" filter coefficients */
     float tC[n_cm_coeffs]{};
 
+    /** Last 'N' value used in fromdirect
+     * You would think this would be target (and ultimately it is) but the
+     * original usage calculated and applied these over and over and target was
+     * and still is the low pass filtered value. So this is that value and if you
+     * know that the register calculation is unchanged you can just apply it again
+     * in FromDirect (like Filters++::freezeCoefficients does)
+     */
+    float fromDirectLast[n_cm_coeffs]{};
+
+    static float provider_note_to_pitch(TuningProvider *provider, float note);
+    static float provider_note_to_pitch_ignoring_tuning(TuningProvider *provider, float note);
+    static float provider_note_to_pitch_inv_ignoring_tuning(TuningProvider *provider, float note);
+    static void provider_note_to_omega_ignoring_tuning(TuningProvider *provider, float x,
+                                                       float &sinu, float &cosi, float sampleRate);
+
   private:
     void ToCoupledForm(double A0inv, double A1, double A2, double B0, double B1, double B2,
                        double G);
@@ -82,7 +113,7 @@ template <typename TuningProvider = detail::BasicTuningProvider> class FilterCoe
     void Coeff_HP24(float Freq, float Reso, int SubType);
     void Coeff_BP24(float Freq, float Reso, int SubType);
     void Coeff_LP4L(float Freq, float Reso, int SubType);
-    void Coeff_COMB(float Freq, float Reso, int SubType);
+    void Coeff_COMB(float Freq, float Reso, int SubType, float cmix = 0.f);
     void Coeff_SNH(float Freq, float Reso, int SubType);
     void Coeff_SVF(float Freq, float Reso, bool);
 

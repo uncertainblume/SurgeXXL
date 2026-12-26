@@ -1,5 +1,19 @@
-#ifndef _SST_CPP_QUADFILTERUNIT_H
-#define _SST_CPP_QUADFILTERUNIT_H
+/*
+ * sst-filters - A header-only collection of SIMD filter
+ * implementations by the Surge Synth Team
+ *
+ * Copyright 2019-2025, various authors, as described in the GitHub
+ * transaction log.
+ *
+ * sst-filters is released under the Gnu General Public Licens
+ * version 3 or later. Some of the filters in this package
+ * originated in the version of Surge open sourced in 2018.
+ *
+ * All source in sst-filters available at
+ * https://github.com/surge-synthesizer/sst-filters
+ */
+#ifndef INCLUDE_SST_FILTERS_QUADFILTERUNIT_H
+#define INCLUDE_SST_FILTERS_QUADFILTERUNIT_H
 
 #include "sst/utilities/globals.h"
 #include "FilterCoefficientMaker.h"
@@ -15,13 +29,13 @@ constexpr int n_filter_registers = 16;
 struct alignas(16) QuadFilterUnitState
 {
     /** Filter coefficients */
-    __m128 C[n_cm_coeffs];
+    SIMD_M128 C[n_cm_coeffs];
 
     /** Filter coefficients "delta" */
-    __m128 dC[n_cm_coeffs];
+    SIMD_M128 dC[n_cm_coeffs];
 
     /** Filter state */
-    __m128 R[n_filter_registers];
+    SIMD_M128 R[n_filter_registers];
 
     /** Array of pointers to the filter's delay buffers */
     float *DB[4];
@@ -40,26 +54,23 @@ struct alignas(16) QuadFilterUnitState
 };
 
 /** Typedef alias for a filter unit processing method. */
-typedef __m128 (*FilterUnitQFPtr)(QuadFilterUnitState *__restrict, __m128 in);
+typedef SIMD_M128 (*FilterUnitQFPtr)(QuadFilterUnitState *__restrict, SIMD_M128 in);
+
+/**
+ * Returns a filter unit pointer and optionally applies gain scaling. The gain
+ * scaling attempts to make levels at cutoff extream (so open for LP closed for HP)
+ * the same as bypassing the filter when sent a full spectrum saw wave. Roughly.
+ * But really it's just some constants we bodge in to turn up vintage and turn down
+ * saturated ones.
+ */
+template <bool Compensate>
+FilterUnitQFPtr GetCompensatedQFPtrFilterUnit(FilterType type, FilterSubType subtype);
 
 /** Returns a filter unit pointer for a given filter type and sub-type. */
-FilterUnitQFPtr GetQFPtrFilterUnit(FilterType type, FilterSubType subtype);
-
-/*
- * Subtypes are integers below 16 - maybe one day go as high as 32. So we have space in the
- * int for more information, and we mask on higher bits to allow us to
- * programmatically change features we don't expose to users, in things like
- * FX. So far this is only used to extend the COMB time in the combulator.
- *
- * These should obviously be distinct per type but can overlap in values otherwise
- *
- * Try and use above 2^16
- */
-enum QFUSubtypeMasks : int32_t
+inline FilterUnitQFPtr GetQFPtrFilterUnit(FilterType type, FilterSubType subtype)
 {
-    UNMASK_SUBTYPE = (1 << 8) - 1,
-    EXTENDED_COMB = 1 << 9
-};
+    return GetCompensatedQFPtrFilterUnit<false>(type, subtype);
+}
 
 } // namespace filters
 } // namespace sst

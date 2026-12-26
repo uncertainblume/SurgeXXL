@@ -26,6 +26,7 @@
 #include <string>
 #include <memory>
 #include <cstdint>
+#include <algorithm>
 #include <functional>
 #include <atomic>
 #include "SkinModel.h"
@@ -72,6 +73,7 @@ enum ctrltypes
     ct_fmratio_int,
     ct_pbdepth,
     ct_syncpitch,
+    ct_syncpitch_deformable, // S&H Noise: deform toggles Economy Mode
     ct_amplitude,
     ct_reverbshape,
     ct_decibel,
@@ -127,6 +129,10 @@ enum ctrltypes
     ct_wstype,
     ct_wt2window,
     ct_osccount,
+    // Same range and streaming as ct_osccount, but on the two wavetable-data oscillators
+    // the count doubles as a sample play count when its own deform says so, and it needs a
+    // dynamic name and a display that reads "nx" rather than "voices" when it does.
+    ct_osccount_or_playcount,
     ct_oscspread,
     ct_oscspread_bipolar,
     ct_scenemode,
@@ -149,13 +155,15 @@ enum ctrltypes
     ct_sineoscmode,
     ct_ringmod_sineoscmode,
     ct_sinefmlegacy,
-    ct_countedset_percent,            // what % through a counted set are we
-    ct_countedset_percent_extendable, // what % through a counted set are we
+    ct_countedset_percent,                     // what % through a counted set are we
+    ct_countedset_percent_extendable,          // what % through a counted set are we
+    ct_countedset_percent_extendable_wtdeform, // what % through a counted set are we
     ct_vocoder_bandcount,
     ct_distortion_waveshape,
     ct_flangerpitch,
     ct_flangermode,
     ct_fxlfowave,
+    ct_fxlfowave_extended, // Phaser waveform: adds Saw, so 7 values instead of 6
     ct_flangervoices,
     ct_flangerspacing,
     ct_filter_feedback,
@@ -181,6 +189,7 @@ enum ctrltypes
     ct_freq_reson_band3,
     ct_reson_mode,
     ct_envtime_linkable_delay,
+    ct_envtime_delay_line_mode,
     ct_reson_res_extendable,
     ct_chow_ratio,
     ct_nimbusmode,
@@ -212,6 +221,10 @@ enum ctrltypes
     ct_bonsai_sat_filter,
     ct_bonsai_sat_mode,
     ct_bonsai_noise_mode,
+    ct_floaty_warp_time,
+    ct_floaty_delay_time,
+    ct_floaty_delay_playrate,
+    ct_convolution_delay,
 
     num_ctrltypes,
 };
@@ -458,7 +471,10 @@ class Parameter
         Special,
     };
 
-    std::optional<sst::basic_blocks::params::ParamMetaData> basicBlocksParamMetaData;
+    // Borrowed from a table owned per effect type, never held by value, so clearing it cannot
+    // free anything a reader is inside. Load it into a local before testing it: set_type can
+    // clear it between the test and the use. See #6619
+    const sst::basic_blocks::params::ParamMetaData *basicBlocksParamMetaData{nullptr};
 
     void get_display_of_modulation_depth(char *txt, float modulationDepth, bool isBipolar,
                                          ModulationDisplayMode mode,
@@ -467,6 +483,8 @@ class Parameter
     char *get_storage_value(char *) const;
     void set_storage_value(int i);
     void set_storage_value(float f);
+    // a stream can carry any value, but the engine indexes tables and pools with them
+    void sanitizeStreamedValue();
     float get_extended(float f) const;
     float get_value_f01() const;
     float normalized_to_value(float value) const;
@@ -533,6 +551,9 @@ class Parameter
     bool porta_constrate{}, porta_gliss{}, porta_retrigger{};
     int porta_curve{};
     int deform_type{};
+    // Set by the DSP when applying a new value is costly or interrupts the sound (e.g. the
+    // convolution IR has to be rebuilt), so a UI can choose to send values less often
+    bool expensive_to_change{};
 
     enum ParamDisplayType
     {
@@ -552,9 +573,10 @@ class Parameter
         kHasCustomMaxValue = 1U << 4U,
         kUnitsAreSemitonesOrKeys = 1U << 5U,
         kScaleBasedOnIsBiPolar = 1U << 6U,
-        kAllowsTuningFractionTypein = 1U << 7U,
+        kAllowsTuningFractionTypein = 1U << 7U, // disallows kAllowsLinearFractionTypein
         kAllowsModulationsInNotesAndCents = 1U << 8U,
         kSwitchesFromSecToMillisec = 1U << 9U,
+        kAllowsLinearFractionTypein = 1U << 10U, // disallows kAllowsTuningFractionTypein
     };
 
 #define DISPLAYINFO_TXT_SIZE 128
@@ -589,6 +611,10 @@ class Parameter
     // I take a shallow copy and don't assume ownership and assume I am referenceable
     void set_user_data(ParamUserData *ud);
 
+    // Whoever owns the user data must unpublish it here before it goes away, since the UI
+    // thread and the host both read it off a live parameter. See #6619
+    void clear_user_data() { user_data = nullptr; }
+
     bool supportsDynamicName() const;
     ParameterDynamicNameFunction *dynamicName = nullptr;
 
@@ -614,18 +640,24 @@ class Parameter
      * with the somewhat odd 99 and 005 but put them all in one place and used the
      * consistently.
      */
+    // int64 subtraction and a bounded narrowing, because a torn read of vmax/vmin is float
+    // bits read as ints: the difference overflows and the narrowing is then undefined. See #6619
     static inline float intScaledToFloat(int v, int vmax, int vmin = 0)
     {
-        return 0.005 + 0.99 * ((float)(v - vmin)) / ((float)(vmax - vmin));
+        return 0.005 + 0.99 * ((float)((int64_t)v - vmin)) / ((float)((int64_t)vmax - vmin));
     }
     static inline int intUnscaledFromFloat(float f, int vmax, int vmin = 0)
     {
-        return (int)((1 / 0.99) * (f - 0.005) * (float)(vmax - vmin) + 0.5) + vmin;
+        constexpr double lim = 2147483000.0;
+        const double scaled = (1 / 0.99) * (f - 0.005) * (double)((int64_t)vmax - vmin) + 0.5;
+        const int64_t asInt = (int64_t)std::clamp(scaled, -lim, lim) + vmin;
+
+        return (int)std::clamp(asInt, (int64_t)-2147483648LL, (int64_t)2147483647LL);
     }
 };
 
 // I don't make this a member since param needs to be copyable with memcpy.
 // TODO: Don't need to worry about that anymore.
-extern std::atomic<bool> parameterNameUpdated;
+extern std::atomic<bool> parameterInfoUpdated;
 
 #endif // SURGE_SRC_COMMON_PARAMETER_H

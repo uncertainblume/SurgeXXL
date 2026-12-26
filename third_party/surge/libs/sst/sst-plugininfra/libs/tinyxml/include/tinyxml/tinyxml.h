@@ -351,11 +351,14 @@ class TiXmlBase
             // strncpy( _value, p, *length );	// lots of compilers don't like this function
             // (unsafe),
             //  and the null terminator isn't needed
-            for (int i = 0; p[i] && i < *length; ++i)
+            // a sequence cut short by the terminator ends there
+            int i = 0;
+            for (; p[i] && i < *length; ++i)
             {
                 _value[i] = p[i];
             }
-            return p + (*length);
+            *length = i;
+            return p + i;
         }
         else
         {
@@ -1180,7 +1183,7 @@ class TiXmlElement : public TiXmlNode
     /** Sets an attribute of name to a given value. The attribute
             will be created if it does not exist, or changed if it does.
     */
-    void SetDoubleAttribute(const char *name, double value);
+    void SetDoubleAttribute(const char *name, double value, int precision = 12);
 
     /** Deletes an attribute with the given name.
      */

@@ -2,10 +2,10 @@
  * sst-plugininfra - an open source library of plugin infrastructure
  * built by Surge Synth Team.
  *
- * Copyright 2018-2024, various authors, as described in the GitHub
+ * Copyright 2018-2025, various authors, as described in the GitHub
  * transaction log.
  *
- * sst-effects is released under the MIT License. It has subordinate
+ * sst-plugininfra is released under the MIT License. It has subordinate
  * libraries with licenses as described in libs/
  *
  * All source in sst-plugininfra available at
@@ -41,8 +41,8 @@ template <typename E, int maxE> struct Provider
     Provider(const fs::path &defaultsDirectory, const std::string &productName,
              const std::function<std::string(E)> &e2S,
              const std::function<void(const std::string &, const std::string &)> &errHandle)
-        : defaultsDirectory(defaultsDirectory), productName(productName), enumToString(e2S),
-          errorHandler(errHandle)
+        : enumToString(e2S), errorHandler(errHandle), defaultsDirectory(defaultsDirectory),
+          productName(productName)
     {
         defaultsFile = defaultsDirectory / (productName + "UserDefaults.xml");
         initMaps();
@@ -94,7 +94,18 @@ template <typename E, int maxE> struct Provider
             {
                 return valueIfMissing;
             }
-            return std::stoi(vStruct.value);
+            // The type tag and the value come from the same user editable file, so
+            // a value tagged int is not necessarily an int. std::stoi throws on
+            // text and on anything too large to fit, and this function already has
+            // a way to say "no usable value here".
+            try
+            {
+                return std::stoi(vStruct.value);
+            }
+            catch (const std::exception &)
+            {
+                return valueIfMissing;
+            }
         }
         return valueIfMissing;
     }
@@ -213,14 +224,17 @@ template <typename E, int maxE> struct Provider
             TiXmlElement *e = TINYXML_SAFE_TO_ELEMENT(defaultsLoader.FirstChild("defaults"));
             if (e)
             {
+                // TiXmlElement::Attribute returns null for an attribute that is not
+                // there, and this file is user editable, so every read below has to
+                // treat absence as a possibility rather than a guarantee.
                 const char *version = e->Attribute("version");
-                if (strcmp(version, "1") != 0)
+                if (!version || strcmp(version, "1") != 0)
                 {
                     std::ostringstream oss;
                     oss << "This version of " << productName
                         << " reads only version 1 defaults. Your user "
                            "defaults version is "
-                        << version << ". Defaults will be ignored!";
+                        << (version ? version : "absent") << ". Defaults will be ignored!";
                     errorHandler(oss.str(), "File Version Error");
                     return;
                 }
@@ -229,19 +243,44 @@ template <typename E, int maxE> struct Provider
                 while (def)
                 {
                     UserDefaultValue v;
-                    int vt;
-                    def->Attribute("type", &vt);
-                    v.type = (enum UserDefaultValue::ValueType)vt;
-                    v.keystring = def->Attribute("key");
+
+                    // QueryIntAttribute reports whether the attribute was there and
+                    // was an integer in one read, where Attribute(name, int*) just
+                    // leaves the int untouched when it is missing - which would cast
+                    // whatever was on the stack into a ValueType.
+                    int vt{0};
+                    const char *keystring = def->Attribute("key");
+
+                    if (!keystring || def->QueryIntAttribute("type", &vt) != TIXML_SUCCESS)
+                    {
+                        def = TINYXML_SAFE_TO_ELEMENT(def->NextSibling("default"));
+                        continue;
+                    }
+
+                    v.type = static_cast<UserDefaultValue::ValueType>(vt);
+                    v.keystring = keystring;
 
                     if (v.type == UserDefaultValue::ud_pair)
                     {
-                        v.vpair.first = std::atoi(def->Attribute("firstvalue"));
-                        v.vpair.second = std::atoi(def->Attribute("secondvalue"));
+                        const char *first = def->Attribute("firstvalue");
+                        const char *second = def->Attribute("secondvalue");
+                        if (!first || !second)
+                        {
+                            def = TINYXML_SAFE_TO_ELEMENT(def->NextSibling("default"));
+                            continue;
+                        }
+                        v.vpair.first = std::atoi(first);
+                        v.vpair.second = std::atoi(second);
                     }
                     else
                     {
-                        v.value = def->Attribute("value");
+                        const char *value = def->Attribute("value");
+                        if (!value)
+                        {
+                            def = TINYXML_SAFE_TO_ELEMENT(def->NextSibling("default"));
+                            continue;
+                        }
+                        v.value = value;
                     }
 
                     // silently disregard default keys we don't recognize
@@ -274,7 +313,6 @@ template <typename E, int maxE> struct Provider
         }
 
         dFile << "<?xml version = \"1.0\" encoding = \"UTF-8\" ?>\n"
-              << "<!-- User Defaults for Surge XT Synthesizer -->\n"
               << "<defaults version=\"1\">" << std::endl;
 
         for (auto &el : defaultsFileContents)

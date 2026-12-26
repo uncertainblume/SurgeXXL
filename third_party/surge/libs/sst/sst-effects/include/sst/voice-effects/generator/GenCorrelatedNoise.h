@@ -31,37 +31,47 @@
 #include <random>
 
 #include "sst/basic-blocks/mechanics/block-ops.h"
+#include "sst/basic-blocks/dsp/RNG.h"
+#include "sst/effects-shared/WidthProvider.h"
 
 namespace sst::voice_effects::generator
 {
-template <typename VFXConfig> struct GenCorrelatedNoise : core::VoiceEffectTemplateBase<VFXConfig>
+template <typename VFXConfig>
+struct GenCorrelatedNoise
+    : core::VoiceEffectTemplateBase<VFXConfig>,
+      effects_shared::WidthProvider<GenCorrelatedNoise<VFXConfig>, VFXConfig::blockSize, true>
 {
-    static constexpr const char *effectName{"Generate Sin"};
+    static constexpr const char *displayName{"Correlated Noise"};
+    static constexpr const char *streamingName{"osc-correlated-noise"};
 
-    enum struct GenCorrelatedNoiseFloatParams : uint32_t
+    static constexpr int numFloatParams{3};
+    static constexpr int numIntParams{1};
+
+    basic_blocks::dsp::RNG &rng;
+
+    enum FloatParams
     {
-        color,
-        level,
-        num_params
+        fpColor,
+        fpLevel,
+        fpStereoWidth,
     };
 
-    enum struct GenCorrelatedNoiseIntParams : uint32_t
+    enum IntParams
     {
-        num_params
+        ipStereo,
     };
-
-    static constexpr int numFloatParams{(int)GenCorrelatedNoiseFloatParams::num_params};
-    static constexpr int numIntParams{(int)GenCorrelatedNoiseIntParams::num_params};
 
     // provide a function which is uniform bipolar float -1.f .. 1.f random values
-    GenCorrelatedNoise()
-        : core::VoiceEffectTemplateBase<VFXConfig>(), mGenerator((size_t)this), mDistro(-1.f, 1.f)
+    GenCorrelatedNoise(basic_blocks::dsp::RNG &extrng)
+        : core::VoiceEffectTemplateBase<VFXConfig>(), rng(extrng)
     {
         // Warm up
         for (int i = 0; i < 7; ++i)
         {
-            sst::basic_blocks::dsp::correlated_noise_o2mk2_supplied_value(mPrior[0], mPrior[1], 0,
-                                                                          mDistro(mGenerator));
+            sst::basic_blocks::dsp::correlated_noise_o2mk2_supplied_value(
+                mPrior[0][0], mPrior[0][1], 0, rng.unifPM1());
+            sst::basic_blocks::dsp::correlated_noise_o2mk2_supplied_value(
+                mPrior[1][0], mPrior[1][1], 0, rng.unifPM1());
         }
     }
 
@@ -69,15 +79,17 @@ template <typename VFXConfig> struct GenCorrelatedNoise : core::VoiceEffectTempl
 
     basic_blocks::params::ParamMetaData paramAt(int idx) const
     {
-        assert(idx >= 0 && idx < (int)GenCorrelatedNoiseFloatParams::num_params);
         using pmd = basic_blocks::params::ParamMetaData;
+        bool stereo = this->getIntParam(ipStereo) > 0;
 
-        switch ((GenCorrelatedNoiseFloatParams)idx)
+        switch (idx)
         {
-        case GenCorrelatedNoiseFloatParams::color:
+        case FloatParams::fpColor:
             return pmd().asPercentBipolar().withName("Color");
-        case GenCorrelatedNoiseFloatParams::level:
-            return pmd().asCubicDecibelAttenuation().withDefault(1.f).withName("Level");
+        case FloatParams::fpLevel:
+            return pmd().asCubicDecibelAttenuation().withDefault(0.5f).withName("Level");
+        case FloatParams::fpStereoWidth:
+            return this->getWidthParam().withName(!stereo ? std::string() : "Width");
         default:
             break;
         }
@@ -85,56 +97,102 @@ template <typename VFXConfig> struct GenCorrelatedNoise : core::VoiceEffectTempl
         return pmd().withName("Unknown " + std::to_string(idx)).asPercent();
     }
 
+    basic_blocks::params::ParamMetaData intParamAt(int idx) const
+    {
+        return basic_blocks::params::ParamMetaData().asStereoSwitch().withDefault(false);
+    }
+
     void initVoiceEffect() {}
     void initVoiceEffectParams() { this->initToParamMetadataDefault(this); }
 
-    void processStereo(float *datainL, float *datainR, float *dataoutL, float *dataoutR,
-                       float pitch)
+    void processStereo(const float *const datainL, const float *const datainR, float *dataoutL,
+                       float *dataoutR, float pitch)
     {
-        auto levT =
-            std::clamp(this->getFloatParam((int)GenCorrelatedNoiseFloatParams::level), 0.f, 1.f);
+        auto isStereo = this->getIntParam(ipStereo) != 0;
+        if (!isStereo)
+        {
+            processMonoToMono(datainL, dataoutL, pitch);
+            basic_blocks::mechanics::copy_from_to<VFXConfig::blockSize>(dataoutL, dataoutR);
+            return;
+        }
+        auto levT = std::clamp(this->getFloatParam(fpLevel), 0.f, 1.f);
         levT = levT * levT * levT;
-        auto col =
-            std::clamp(this->getFloatParam((int)GenCorrelatedNoiseFloatParams::color), -1.f, 1.f);
+        auto col = std::clamp(this->getFloatParam(fpColor), -1.f, 1.f);
         mLevelLerp.set_target(levT);
         mColorLerp.newValue(col);
-        for (int k = 0; k < VFXConfig::blockSize; k++)
+
+        // remember getOversamplingRatio is constexpr so the compiler
+        // will get a good shot at this loop
+        for (int k = 0; k < VFXConfig::blockSize; k += this->getOversamplingRatio())
         {
             dataoutL[k] = sst::basic_blocks::dsp::correlated_noise_o2mk2_supplied_value(
-                mPrior[0], mPrior[1], mColorLerp.v, mDistro(mGenerator));
+                mPrior[0][0], mPrior[0][1], mColorLerp.v, rng.unifPM1());
             dataoutR[k] = sst::basic_blocks::dsp::correlated_noise_o2mk2_supplied_value(
-                mPrior[0], mPrior[1], mColorLerp.v, mDistro(mGenerator));
-            mColorLerp.process();
+                mPrior[1][0], mPrior[1][1], mColorLerp.v, rng.unifPM1());
+
+            for (auto kk = 1; kk < this->getOversamplingRatio(); ++kk)
+            {
+                dataoutL[k + kk] = dataoutL[k];
+                dataoutR[k + kk] = dataoutR[k];
+
+                mColorLerp.process(); // inside since LERP is at OS
+            }
+        }
+
+        if (isStereo)
+        {
+            this->setWidthTarget(mWidthS, mWidthM, FloatParams::fpStereoWidth);
+            this->applyWidth(dataoutL, dataoutR, mWidthS, mWidthM);
         }
         mLevelLerp.multiply_2_blocks(dataoutL, dataoutR);
     }
 
-    void processMonoToMono(float *datainL, float *dataoutL, float pitch)
+    void processMonoToMono(const float *const datainL, float *dataoutL, float pitch)
     {
-        auto levT =
-            std::clamp(this->getFloatParam((int)GenCorrelatedNoiseFloatParams::level), 0.f, 1.f);
+        auto levT = std::clamp(this->getFloatParam(fpLevel), 0.f, 1.f);
         levT = levT * levT * levT;
         mLevelLerp.set_target(levT);
-        auto col =
-            std::clamp(this->getFloatParam((int)GenCorrelatedNoiseFloatParams::color), -1.f, 1.f);
+        auto col = std::clamp(this->getFloatParam(fpColor), -1.f, 1.f);
         mColorLerp.newValue(col);
 
-        for (int k = 0; k < VFXConfig::blockSize; k++)
+        for (int k = 0; k < VFXConfig::blockSize; k += this->getOversamplingRatio())
         {
             dataoutL[k] = sst::basic_blocks::dsp::correlated_noise_o2mk2_supplied_value(
-                mPrior[0], mPrior[1], mColorLerp.v, mDistro(mGenerator));
-            mColorLerp.process();
+                mPrior[0][0], mPrior[0][1], mColorLerp.v, rng.unifPM1());
+            for (auto kk = 1; kk < this->getOversamplingRatio(); ++kk)
+            {
+                dataoutL[k + kk] = dataoutL[k];
+
+                mColorLerp.process(); // inside since this LERP is at OS
+            }
         }
         mLevelLerp.multiply_block(dataoutL);
     }
 
-  protected:
-    float mPrior[2]{0.f, 0.f};
+    void processMonoToStereo(const float *const datainL, float *dataoutL, float *dataoutR,
+                             float pitch)
+    {
+        processStereo(datainL, datainL, dataoutL, dataoutR, pitch);
+    }
 
-    std::minstd_rand mGenerator;
-    std::uniform_real_distribution<float> mDistro;
-    sst::basic_blocks::dsp::lipol_sse<VFXConfig::blockSize, true> mLevelLerp;
+    bool getMonoToStereoSetting() const { return this->getIntParam(ipStereo) > 0; }
+    bool checkParameterConsistency() const { return true; }
+
+  protected:
+    float mPrior[2][2]{{0.f, 0.f}, {0.f, 0.f}};
+
+    sst::basic_blocks::dsp::lipol_sse<VFXConfig::blockSize, true> mLevelLerp, mWidthS, mWidthM;
     sst::basic_blocks::dsp::lipol<float, VFXConfig::blockSize, true> mColorLerp;
+
+  public:
+    static constexpr int16_t streamingVersion{1};
+    static void remapParametersForStreamingVersion(int16_t streamedFrom, float *const fparam,
+                                                   int *const iparam)
+    {
+        // base implementation - we have never updated streaming
+        // input is parameters from stream version
+        assert(streamedFrom == 1);
+    }
 };
 } // namespace sst::voice_effects::generator
 

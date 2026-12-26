@@ -40,6 +40,13 @@ template <size_t blocksize> inline void clear_block(float *__restrict f)
 {
     memset(f, 0, blocksize * sizeof(float));
 }
+template <size_t blocksize> inline void set_block(float *__restrict dst, const float val)
+{
+    for (auto i = 0U; i < blocksize; ++i)
+    {
+        dst[i] = val;
+    }
+}
 // I checked these with clang / godbolt and they output the same SIMD I would code by hand
 // once you add the __restrict keyword
 template <size_t blocksize>
@@ -58,7 +65,7 @@ inline void scale_accumulate_from_to(const float *__restrict src, float scale,
 }
 
 template <size_t blocksize>
-inline void scale_accumulate_from_to(const float *__restrict srcL, float *__restrict srcR,
+inline void scale_accumulate_from_to(const float *__restrict srcL, const float *__restrict srcR,
                                      float scale, float *__restrict dstL, float *__restrict dstR)
 {
     for (auto i = 0U; i < blocksize; ++i)
@@ -95,7 +102,8 @@ inline void add_block(float *__restrict srcdst, const float *__restrict src2)
 }
 
 template <size_t blockSize>
-inline void mul_block(float *__restrict src1, float *src2, float *__restrict dst)
+inline void mul_block(const float *__restrict const src1, const float *const src2,
+                      float *__restrict dst)
 {
     for (auto i = 0U; i < blockSize; ++i)
     {
@@ -146,6 +154,14 @@ inline void scale_by(const float *__restrict scale, float *__restrict targetL,
     }
 }
 
+template <size_t blockSize> inline void scale_by(const float scale, float *__restrict target)
+{
+    for (auto i = 0U; i < blockSize; ++i)
+    {
+        target[i] *= scale;
+    }
+}
+
 template <size_t blockSize>
 inline void scale_by(const float scale, float *__restrict targetL, float *__restrict targetR)
 {
@@ -158,24 +174,29 @@ inline void scale_by(const float scale, float *__restrict targetL, float *__rest
 
 template <size_t blockSize> inline float blockAbsMax(const float *__restrict d)
 {
-#if 0
-    // Note there used to be a SIMD version of this
+    // Note there used to be a SIMD version of this before hash fc9ab6258c93e
+    // which was slower with modern compilers
     auto r = 0.f;
-    for (auto i=0U; i<blockSize; ++i)
+    for (auto i = 0U; i < blockSize; ++i)
         r = std::max(r, std::fabs(d[i]));
-#else
-    __m128 mx = _mm_setzero_ps();
+    return r;
+}
 
-    for (unsigned int i = 0; i < blockSize >> 2; i++)
-    {
-        mx = _mm_max_ps(mx, _mm_and_ps(((__m128 *)d)[i], m128_mask_absval));
-    }
+template <size_t blockSize> inline float blockMax(const float *__restrict d)
+{
+    auto r = 0.f;
+    for (auto i = 0U; i < blockSize; ++i)
+        r = std::max(r, d[i]);
+    return r;
+}
 
-    float r alignas(16)[4];
-    _mm_store_ps(r, mx);
-
-    return std::max({r[0], r[1], r[2], r[3]});
-#endif
+template <size_t blockSize> inline float blockAbsAvg(const float *__restrict d)
+{
+    auto r = 0.f;
+    for (auto i = 0U; i < blockSize; ++i)
+        r += std::fabs(d[i]);
+    r /= blockSize;
+    return r;
 }
 } // namespace sst::basic_blocks::mechanics
 

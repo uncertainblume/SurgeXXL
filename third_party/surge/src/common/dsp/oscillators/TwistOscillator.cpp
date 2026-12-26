@@ -22,6 +22,7 @@
 
 #include "TwistOscillator.h"
 #include "DebugHelpers.h"
+#include "SurgeMemoryPools.h"
 
 #define TEST
 #ifndef _MSC_VER
@@ -31,8 +32,6 @@
 #endif
 #endif
 #include "plaits/dsp/voice.h"
-
-#include "samplerate.h"
 
 std::string twist_engine_name(int i)
 {
@@ -278,36 +277,18 @@ static struct EngineDynamicDeact : public ParameterDynamicDeactivationFunction
     }
 } etDynamicDeact;
 
+TwistOscillator::State::State()
+    : voice(std::make_unique<plaits::Voice>()), patch(std::make_unique<plaits::Patch>()),
+      mod(std::make_unique<plaits::Modulations>())
+{
+}
+
+TwistOscillator::State::~State() = default;
+
 TwistOscillator::TwistOscillator(SurgeStorage *storage, OscillatorStorage *oscdata,
                                  pdata *localcopy)
     : Oscillator(storage, oscdata, localcopy), charFilt(storage)
 {
-#if SAMPLERATE_LANCZOS
-    lancRes = std::make_unique<sst::basic_blocks::dsp::LanczosResampler<BLOCK_SIZE>>(
-        48000, storage->dsamplerate_os);
-    srcstate = nullptr;
-#else
-    int error;
-    srcstate = src_new(SRC_SINC_FASTEST, 2, &error);
-    // srcstate = src_new(SRC_LINEAR, 2, &error);
-    if (error != 0)
-    {
-        srcstate = nullptr;
-    }
-#endif
-    voice = std::make_unique<plaits::Voice>();
-    shared_buffer = new char[16384];
-    alloc = std::make_unique<stmlib::BufferAllocator>(shared_buffer, 16384);
-    patch = std::make_unique<plaits::Patch>();
-    mod = std::make_unique<plaits::Modulations>();
-
-    // FM downsampling with a linear interpolator is absolutely fine
-    int error;
-    fmdownsamplestate = src_new(SRC_LINEAR, 1, &error);
-    if (error != 0)
-    {
-        fmdownsamplestate = nullptr;
-    }
 }
 
 float TwistOscillator::tuningAwarePitch(float pitch)
@@ -330,13 +311,32 @@ float TwistOscillator::tuningAwarePitch(float pitch)
 
 void TwistOscillator::init(float pitch, bool is_display, bool nonzero_drift)
 {
-    voice->Init(alloc.get());
+    if (!state)
+    {
+        if (is_display)
+        {
+            ownState = true;
+            state = new State();
+        }
+        else
+        {
+            ownState = false;
+            state = storage->memoryPools->twistStates.getItem();
+        }
+
+        state->lancRes.emplace(48000, storage->dsamplerate_os);
+        // FM downsampling with a linear interpolator is absolutely fine
+        state->fmDownSampler.emplace(storage->dsamplerate_os, 48000);
+    }
+
+    stmlib::BufferAllocator alloc(state->sharedBuffer, sizeof(state->sharedBuffer));
+    state->voice->Init(&alloc);
 
     charFilt.init(storage->getPatch().character.val.i);
 
     float tpitch = tuningAwarePitch(pitch);
-    memset((void *)patch.get(), 0, sizeof(plaits::Patch));
-    memset((void *)mod.get(), 0, sizeof(plaits::Modulations));
+    memset((void *)state->patch.get(), 0, sizeof(plaits::Patch));
+    memset((void *)state->mod.get(), 0, sizeof(plaits::Modulations));
 
     driftLFO.init(nonzero_drift);
 
@@ -347,7 +347,7 @@ void TwistOscillator::init(float pitch, bool is_display, bool nonzero_drift)
     while (cycleInSamples < 10)
         cycleInSamples *= 2;
 
-    if (!(oscdata->retrigger.val.b || is_display))
+    if (!(oscdata->retrigger.val.b || is_display || keepPhaseOnInit))
     {
         cycleInSamples *= (1.0 + storage->rand_01());
     }
@@ -358,28 +358,42 @@ void TwistOscillator::init(float pitch, bool is_display, bool nonzero_drift)
 
     process_block_internal<false, true>(pitch, 0, false, 0, std::ceil(cycleInSamples));
 }
+void TwistOscillator::retrigger(float pitch, bool nonzero_drift, bool resetPhase)
+{
+    // Without the LPG there is no per-note attack to re-excite, so a voice which is
+    // keeping its phase has nothing to do here
+    if (!resetPhase && oscdata->p[twist_lpg_response].deactivated)
+    {
+        return;
+    }
+
+    keepPhaseOnInit = !resetPhase;
+    init(pitch, false, nonzero_drift);
+    keepPhaseOnInit = false;
+}
+
 TwistOscillator::~TwistOscillator()
 {
-    if (shared_buffer)
-        delete[] shared_buffer;
+    if (!state)
+        return;
 
-    if (srcstate)
-        srcstate = src_delete(srcstate);
-
-    if (fmdownsamplestate)
-        fmdownsamplestate = src_delete(fmdownsamplestate);
+    if (ownState)
+        delete state;
+    else
+        storage->memoryPools->twistStates.returnItem(state);
 }
 
 template <bool FM, bool throwaway>
 void TwistOscillator::process_block_internal(float pitch, float drift, bool stereo, float FMdepth,
                                              int throwawayBlocks)
 {
-#if SAMPLERATE_SRC
-    if (!srcstate)
-        return;
-#endif
+    auto &voice = state->voice;
+    auto &patch = state->patch;
+    auto &mod = state->mod;
+    auto &lancRes = state->lancRes;
+    auto &fmDownSampler = state->fmDownSampler;
 
-    if (FM && !fmdownsamplestate)
+    if (FM && !fmDownSampler)
         return;
 
     pitch = tuningAwarePitch(pitch);
@@ -408,28 +422,14 @@ void TwistOscillator::process_block_internal(float pitch, float drift, bool ster
     // This setting allows us to correct it in VCV Rack.
     if (lpgIsOn && useCorrectLPGBlockSize)
         subblock = 12;
-#if SAMPLERATE_SRC
-    float src_in[subblock][2];
-    float src_out[BLOCK_SIZE_OS][2];
-
-    SRC_DATA sdata;
-    sdata.end_of_input = 0;
-    sdata.src_ratio = dsamplerate_os / 48000.0;
-#endif
 
     float normFMdepth = 0;
 
     if (FM)
     {
-        float dsmaster[BLOCK_SIZE_OS << 2];
-        SRC_DATA fmdata;
-        fmdata.end_of_input = 0;
-        fmdata.src_ratio = 48000.0 / storage->dsamplerate_os; // going INTO the plaits rate
-        fmdata.data_in = master_osc;
-        fmdata.data_out = &(dsmaster[0]);
-        fmdata.input_frames = BLOCK_SIZE_OS;
-        fmdata.output_frames = BLOCK_SIZE_OS << 2;
-        src_process(fmdownsamplestate, &fmdata);
+        float dsmaster[2][BLOCK_SIZE_OS << 2];
+        for (int i = 0; i < BLOCK_SIZE_OS; ++i)
+            fmDownSampler->push(master_osc[i], 0.f);
 
         const float bl = -143.5, bhi = 71.7, oos = 1.0 / (bhi - bl);
         float adb = limit_range(amp_to_db(FMdepth), bl, bhi);
@@ -437,35 +437,19 @@ void TwistOscillator::process_block_internal(float pitch, float drift, bool ster
 
         normFMdepth = limit_range(nfm, 0.f, 1.f);
 
-        for (int i = 0; i < fmdata.output_frames_gen; ++i)
+        auto outputFramesGen =
+            fmDownSampler->populateNext(dsmaster[0], dsmaster[1], BLOCK_SIZE_OS << 2);
+        for (int i = 0; i < outputFramesGen; ++i)
         {
-            fmlagbuffer[fmwp] = dsmaster[i];
+            fmlagbuffer[fmwp] = dsmaster[0][i];
             fmwp = (fmwp + 1) & ((BLOCK_SIZE_OS << 1) - 1);
         }
     }
 
     int required_blocks = throwaway ? throwawayBlocks : BLOCK_SIZE_OS;
 
-#if SAMPLERATE_SRC
-    for (int i = 0; i < carrover_size; ++i)
-    {
-        if (oscdata->p[twist_aux_mix].extend_range)
-        {
-            output[i] = auxmix.v * carryover[i][1] + (1.0 - auxmix.v) * carryover[i][0];
-            outputR[i] = auxmix.v * carryover[i][0] + (1.0 - auxmix.v) * carryover[i][1];
-        }
-        else
-        {
-            output[i] = auxmix.v * carryover[i][1] + (1.0 - auxmix.v) * carryover[i][0];
-            outputR[i] = output[i];
-        }
-    }
-    int total_generated = carrover_size;
-    carrover_size = 0;
-#else
     int total_generated =
         required_blocks - lancRes->inputsRequiredToGenerateOutputs(required_blocks);
-#endif
 
     if (lpgIsOn)
     {
@@ -487,9 +471,6 @@ void TwistOscillator::process_block_internal(float pitch, float drift, bool ster
         morph.process();
         lpgdec.process();
         lpgcol.process();
-#if SAMPLERATE_SRC
-        auxmix.process();
-#endif
 
         if (FM)
         {
@@ -506,61 +487,14 @@ void TwistOscillator::process_block_internal(float pitch, float drift, bool ster
 
         voice->Render(*patch, *mod, poutput, subblock);
 
-#if SAMPLERATE_LANCZOS
         for (int i = 0; i < subblock; ++i)
         {
             lancRes->push(poutput[i].out / 32768.f, poutput[i].aux / 32768.f);
         }
         total_generated =
             required_blocks - lancRes->inputsRequiredToGenerateOutputs(required_blocks);
-#else
-        for (int i = 0; i < subblock; ++i)
-        {
-            src_in[i][0] = poutput[i].out / 32768.f;
-            src_in[i][1] = poutput[i].aux / 32768.f;
-        }
-        sdata.data_in = &(src_in[0][0]);
-        sdata.data_out = &(src_out[0][0]);
-        sdata.input_frames = subblock;
-        sdata.output_frames = BLOCK_SIZE_OS;
-        auto res = src_process(srcstate, &sdata);
-        // FIXME - check res
-
-        for (int i = 0; i < sdata.output_frames_gen; ++i)
-        {
-            if (i + total_generated >= required_blocks)
-            {
-                carryover[carrover_size][0] = src_out[i][0];
-                carryover[carrover_size][1] = src_out[i][1];
-                carrover_size++;
-            }
-            else if (!throwaway)
-            {
-                if (oscdata->p[twist_aux_mix].extend_range)
-                {
-                    output[total_generated + i] =
-                        auxmix.v * src_out[i][1] + (1 - auxmix.v) * src_out[i][0];
-                    outputR[total_generated + i] =
-                        auxmix.v * src_out[i][0] + (1 - auxmix.v) * src_out[i][1];
-                }
-                else
-                {
-                    output[total_generated + i] =
-                        auxmix.v * src_out[i][1] + (1 - auxmix.v) * src_out[i][0];
-                    outputR[total_generated + i] = output[total_generated + i];
-                }
-            }
-        }
-        total_generated += sdata.output_frames_gen;
-        if (sdata.input_frames_used != subblock)
-        {
-            // FIXME
-            std::cout << "DEAL " << std::endl;
-        }
-#endif
     }
 
-#if SAMPLERATE_LANCZOS
     if (throwaway)
     {
         lancRes->advanceReadPointer(required_blocks);
@@ -586,7 +520,6 @@ void TwistOscillator::process_block_internal(float pitch, float drift, bool ster
         }
     }
     lancRes->renormalizePhases();
-#endif
 
     if (!throwaway && charFilt.doFilter)
     {

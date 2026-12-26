@@ -52,6 +52,7 @@ void ExciterEffect::init()
     toneFilter.coeff_instantize();
 
     levelDetector.reset(storage->samplerate);
+    os.reset();
 
     drive_gain.set_target(1.0f);
     wet_gain.set_target(0.0f);
@@ -117,11 +118,6 @@ void ExciterEffect::init_ctrltypes()
     fxdata->p[exciter_drive].set_type(ct_percent);
     fxdata->p[exciter_drive].val_default.f = 0.5f;
     fxdata->p[exciter_drive].posy_offset = 1;
-
-    fxdata->p[exciter_tone].set_name("Tone");
-    fxdata->p[exciter_tone].set_type(ct_percent);
-    fxdata->p[exciter_tone].val_default.f = 0.5f;
-    fxdata->p[exciter_tone].posy_offset = 1;
 
     fxdata->p[exciter_tone].set_name("Tone");
     fxdata->p[exciter_tone].set_type(ct_percent);

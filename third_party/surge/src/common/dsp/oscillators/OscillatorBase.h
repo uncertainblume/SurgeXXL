@@ -26,6 +26,7 @@
 #include "SurgeStorage.h"
 #include "OscillatorCommonFunctions.h"
 #include "sst/basic-blocks/dsp/Lag.h"
+#include "sst/basic-blocks/dsp/BlockInterpolators.h"
 
 class alignas(16) Oscillator
 {
@@ -38,17 +39,34 @@ class alignas(16) Oscillator
 
     template <typename T, bool first = true> using lag = sst::basic_blocks::dsp::SurgeLag<T, first>;
 
+    template <typename T, bool first = true>
+    using lipol_os = sst::basic_blocks::dsp::lipol<T, BLOCK_SIZE_OS, first>;
+
     Oscillator(SurgeStorage *storage, OscillatorStorage *oscdata, pdata *localcopy);
     virtual ~Oscillator();
-    virtual void init(float pitch, bool is_display = false, bool nonzero_init_drift = true){};
+    virtual void init(float pitch, bool is_display = false, bool nonzero_init_drift = true) {};
+
+    // Hand a running oscillator a new note. resetPhase re-initializes it the way a freshly
+    // constructed voice would, otherwise phase is left to run on across the note boundary.
+    virtual void retrigger(float pitch, bool nonzero_init_drift, bool resetPhase)
+    {
+        if (resetPhase)
+        {
+            init(pitch, false, nonzero_init_drift);
+        }
+    }
+
     virtual void init_ctrltypes(int scene, int oscnum) { init_ctrltypes(); };
-    virtual void init_ctrltypes(){};
-    virtual void init_default_values(){};
+    virtual void init_ctrltypes() {};
+    virtual void init_default_values() {};
     virtual void init_extra_config() { oscdata->extraConfig.nData = 0; }
     virtual void process_block(float pitch, float drift = 0.f, bool stereo = false, bool FM = false,
                                float FMdepth = 0.f)
     {
     }
+
+    virtual void processSamplesForDisplay(float *samples, int size, bool real) {};
+
     virtual void assign_fm(float *master_osc) { this->master_osc = master_osc; }
     virtual bool allow_display() { return true; }
     inline double pitch_to_omega(float x)
@@ -94,7 +112,7 @@ class AbstractBlitOscillator : public Oscillator
     float oscbuffer alignas(16)[OB_LENGTH + FIRipol_N];
     float oscbufferR alignas(16)[OB_LENGTH + FIRipol_N];
     float dcbuffer alignas(16)[OB_LENGTH + FIRipol_N];
-    __m128 osc_out, osc_out2, osc_outR, osc_out2R;
+    SIMD_M128 osc_out, osc_out2, osc_outR, osc_out2R;
     void prepare_unison(int voices);
     float integrator_hpf;
     float pitchmult, pitchmult_inv;

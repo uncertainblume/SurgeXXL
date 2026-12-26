@@ -1,5 +1,19 @@
-#ifndef SST_FILTERS_RESONANCEWARP_H
-#define SST_FILTERS_RESONANCEWARP_H
+/*
+ * sst-filters - A header-only collection of SIMD filter
+ * implementations by the Surge Synth Team
+ *
+ * Copyright 2019-2025, various authors, as described in the GitHub
+ * transaction log.
+ *
+ * sst-filters is released under the Gnu General Public Licens
+ * version 3 or later. Some of the filters in this package
+ * originated in the version of Surge open sourced in 2018.
+ *
+ * All source in sst-filters available at
+ * https://github.com/surge-synthesizer/sst-filters
+ */
+#ifndef INCLUDE_SST_FILTERS_RESONANCEWARP_H
+#define INCLUDE_SST_FILTERS_RESONANCEWARP_H
 
 #include "QuadFilterUnit.h"
 #include "FilterCoefficientMaker.h"
@@ -20,16 +34,17 @@ namespace sst::filters::ResonanceWarp
 template <typename TuningProvider>
 static float clampedFrequency(float pitch, float sampleRate, TuningProvider *provider)
 {
-    auto freq =
-        provider->note_to_pitch_ignoring_tuning(pitch + 69) * (float)TuningProvider::MIDI_0_FREQ;
+    auto freq = FilterCoefficientMaker<TuningProvider>::provider_note_to_pitch_ignoring_tuning(
+                    provider, pitch + 69) *
+                (float)TuningProvider::MIDI_0_FREQ;
     freq = std::clamp(freq, 5.f, sampleRate * 0.3f);
     return freq;
 }
 
-#define F(a) _mm_set_ps1(a)
-#define M(a, b) _mm_mul_ps(a, b)
-#define A(a, b) _mm_add_ps(a, b)
-#define S(a, b) _mm_sub_ps(a, b)
+#define F(a) SIMD_MM(set_ps1)(a)
+#define M(a, b) SIMD_MM(mul_ps)(a, b)
+#define A(a, b) SIMD_MM(add_ps)(a, b)
+#define S(a, b) SIMD_MM(sub_ps)(a, b)
 
 enum Saturator
 {
@@ -37,12 +52,12 @@ enum Saturator
     SAT_SOFT
 };
 
-static inline __m128 doNLFilter(const __m128 input, const __m128 a1, const __m128 a2,
-                                const __m128 b0, const __m128 b1, const __m128 b2, const int sat,
-                                __m128 &z1, __m128 &z2) noexcept
+static inline SIMD_M128 doNLFilter(const SIMD_M128 input, const SIMD_M128 a1, const SIMD_M128 a2,
+                                   const SIMD_M128 b0, const SIMD_M128 b1, const SIMD_M128 b2,
+                                   const int sat, SIMD_M128 &z1, SIMD_M128 &z2) noexcept
 {
     // out = z1 + b0 * input
-    const __m128 out = A(z1, M(b0, input));
+    const auto out = A(z1, M(b0, input));
 
     // z1 = z2 + b1 * input - a1 * out
     z1 = A(z2, S(M(b1, input), M(a1, out)));
@@ -57,7 +72,8 @@ static inline __m128 doNLFilter(const __m128 input, const __m128 a1, const __m12
         z2 = basic_blocks::dsp::fasttanhSSEclamped(z2);
         break;
     default:
-        z1 = basic_blocks::dsp::softclip_ps(z1); // note, this is a bit different to Jatin's softclipper
+        z1 = basic_blocks::dsp::softclip_ps(
+            z1); // note, this is a bit different to Jatin's softclipper
         z2 = basic_blocks::dsp::softclip_ps(z2);
         break;
     }
@@ -90,7 +106,7 @@ template <typename TuningProvider>
 void makeCoefficients(FilterCoefficientMaker<TuningProvider> *cm, float freq, float reso, int type,
                       float sampleRate, TuningProvider *provider)
 {
-    float C[n_cm_coeffs];
+    float C[n_cm_coeffs]{};
 
     reso = std::clamp(reso, 0.f, 1.f);
 
@@ -142,7 +158,7 @@ void makeCoefficients(FilterCoefficientMaker<TuningProvider> *cm, float freq, fl
 }
 
 template <FilterSubType subtype>
-inline __m128 process(QuadFilterUnitState *__restrict f, __m128 input)
+inline SIMD_M128 process(QuadFilterUnitState *__restrict f, SIMD_M128 input)
 {
     // lower 2 bits of subtype is the stage count
     const int stages = subtype & 3;

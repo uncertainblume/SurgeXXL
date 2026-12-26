@@ -11,12 +11,28 @@ find(
     'include'
 );
 
+find(
+    {
+        wanted => \&findfiles,
+    },
+    'src'
+);
+
 
 find(
     {
         wanted => \&findfiles,
     },
     'tests'
+);
+
+
+
+find(
+    {
+        wanted => \&findfiles,
+    },
+    'examples'
 );
 
 

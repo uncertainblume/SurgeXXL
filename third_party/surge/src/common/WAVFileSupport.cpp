@@ -27,6 +27,7 @@
 #include <sstream>
 #include <cerrno>
 #include <cstring>
+#include <algorithm>
 
 #include "filesystem/import.h"
 
@@ -44,9 +45,11 @@ bool four_chars(char *v, char a, char b, char c, char d)
     return v[0] == a && v[1] == b && v[2] == c && v[3] == d;
 }
 
-bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
+bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt, std::string &metadata)
 {
     std::string uitag = "Wavetable Import Error";
+
+    metadata = {};
 
 #if WAV_STDOUT_INFO
     std::cout << "Loading wt_wav_portable" << std::endl;
@@ -77,7 +80,8 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
         return false;
     }
 
-    if (!four_chars(riff, 'R', 'I', 'F', 'F') && !four_chars(wav, 'W', 'A', 'V', 'E'))
+    // an AVI shares the outer RIFF header, so check the form type too
+    if (!four_chars(riff, 'R', 'I', 'F', 'F') || !four_chars(wav, 'W', 'A', 'V', 'E'))
     {
         std::ostringstream oss;
         oss << "'" << fn << "' is not a standard RIFF/WAVE file. Header is: " << riff[0] << riff[1]
@@ -89,9 +93,10 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
     // WAV HEADER
     unsigned short audioFormat, numChannels{1};
     unsigned int sampleRate, byteRate;
-    unsigned short blockAlign, bitsPerSample;
+    unsigned short blockAlign{0}, bitsPerSample{0};
 
     // Result of data read
+    bool hasFMT = false;
     bool hasSMPL = false;
     bool hasCLM = false;
     bool hasCUE = false;
@@ -133,6 +138,12 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
         std::cout << "\'  sz = " << cs << std::endl;
 #endif
 
+        // chunk size comes from the file; refuse one we cannot represent as an int
+        if (cs < 0)
+        {
+            break;
+        }
+
         tbr += 8 + cs;
 
         char *data = (char *)malloc(cs);
@@ -145,8 +156,23 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
             break;
         }
 
+        // each branch reads fixed bytes out of a file-declared size; check it fits
         if (four_chars(chunkType, 'f', 'm', 't', ' '))
         {
+            if (cs < 16)
+            {
+                free(data);
+
+                std::ostringstream oss;
+                oss << "'" << fn << "' has a format chunk of only " << cs
+                    << " bytes, which is too short to describe a WAV file.";
+                reportError(oss.str(), uitag);
+
+                return false;
+            }
+
+            hasFMT = true;
+
             char *dp = data;
             audioFormat = pl_short(dp);
             dp += 2; // 1 is PCM; 3 is IEEE Float
@@ -169,8 +195,10 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
             free(data);
 
             // Do a format check here to bail out
+            // numChannels is part of this check because the data chunk divides by it
             if (!((((audioFormat == 1 /* WAVE_FORMAT_PCM */) && (bitsPerSample == 16)) ||
-                   ((audioFormat == 3 /* IEEE_FLOAT */) && (bitsPerSample == 32)))))
+                   ((audioFormat == 3 /* IEEE_FLOAT */) && (bitsPerSample == 32))) &&
+                  numChannels > 0))
             {
                 std::string formname = "Unknown (" + std::to_string(audioFormat) + ")";
 
@@ -194,7 +222,7 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
         {
             // These all begin '<!>dddd' where d is 2048 it seems
             char *dp = data + 3;
-            if (four_chars(dp, '2', '0', '4', '8'))
+            if (cs >= 7 && four_chars(dp, '2', '0', '4', '8'))
             {
                 // 2048 CLM detected
                 hasCLM = true;
@@ -212,28 +240,40 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
         }
         else if (four_chars(chunkType, 's', 'r', 'g', 'e'))
         {
-            hasSRGE = true;
-            char *dp = data;
-            int version = pl_int(dp);
-            dp += 4;
-            srgeLEN = pl_int(dp);
+            if (cs >= 8)
+            {
+                hasSRGE = true;
+                char *dp = data;
+                int version = pl_int(dp);
+                dp += 4;
+                srgeLEN = pl_int(dp);
+            }
             free(data);
         }
         else if (four_chars(chunkType, 's', 'r', 'g', 'o'))
         {
-            hasSRGO = true;
-            char *dp = data;
-            int version = pl_int(dp);
-            dp += 4;
-            srgeLEN = pl_int(dp);
+            if (cs >= 8)
+            {
+                hasSRGO = true;
+                char *dp = data;
+                int version = pl_int(dp);
+                dp += 4;
+                srgeLEN = pl_int(dp);
+            }
             free(data);
         }
         else if (four_chars(chunkType, 'c', 'u', 'e', ' '))
         {
             char *dp = data;
-            int numCues = pl_int(dp);
+            int numCues = cs >= 4 ? pl_int(dp) : 0;
 
             dp += 4;
+
+            // trust the chunk size over the cue count it declares
+            const int cuesInChunk = cs >= 4 ? (cs - 4) / 24 : 0;
+
+            if (numCues < 0 || numCues > cuesInChunk)
+                numCues = cuesInChunk;
 
             std::vector<int> chunkStarts;
 
@@ -276,11 +316,39 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
         else if (four_chars(chunkType, 'd', 'a', 't', 'a'))
         {
             datasz = cs;
+
+            // these divisors are only set by the format chunk, so require one
+            if (!hasFMT)
+            {
+                std::ostringstream oss;
+
+                oss << "'" << fn
+                    << "' has a data chunk but no format chunk to describe it, so it is not a "
+                       "WAV file Surge XT can read.";
+                reportError(oss.str(), uitag);
+                free(data);
+
+                return false;
+            }
+
             datasamples = cs * 8 / bitsPerSample / numChannels;
             wavdata = data;
         }
+        else if (four_chars(chunkType, 'w', 't', 'm', 'd'))
+        {
+            datasz = cs;
+            // not null terminated, so bound the string by the chunk
+            metadata = std::string(data, std::find(data, data + cs, 0));
+            free(data);
+        }
         else if (four_chars(chunkType, 's', 'm', 'p', 'l'))
         {
+            if (cs < 36)
+            {
+                free(data);
+                continue;
+            }
+
             char *dp = data;
             unsigned int samplechunk[9];
 
@@ -310,7 +378,8 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
                 // FIXME
             }
 
-            for (int i = 0; i < nloops && i < 1; ++i)
+            // the loop record which follows the 36 byte header is another six words
+            for (int i = 0; i < nloops && i < 1 && cs >= 60; ++i)
             {
                 unsigned int loopdata[6];
 
@@ -330,6 +399,8 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
                 if (smplLEN == 0)
                     smplLEN = 2048;
             }
+
+            free(data);
         }
         else
         {
@@ -342,6 +413,19 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
 
             free(data);
         }
+    }
+
+    // name the missing format chunk rather than blaming the loop points
+    if (!hasFMT)
+    {
+        std::ostringstream oss;
+        oss << "'" << fn << "' contains no format chunk, so it is not a readable WAV file.";
+        reportError(oss.str(), uitag);
+
+        if (wavdata)
+            free(wavdata);
+
+        return false;
     }
 
 #if WAV_STDOUT_INFO
@@ -474,7 +558,9 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
             windowSize = windowSize / 2;
 
         wh.n_samples = windowSize;
-        wh.n_tables = (int)(sample_length / windowSize);
+        // Clamp so BuildWT stays within the fixed-size tables. Samples are built
+        // with AppendSilence, which adds 3 frames, so leave room for those.
+        wh.n_tables = std::min(max_subtables - 3, (int)(sample_length / windowSize));
     }
 
     int channels = 1;
@@ -544,23 +630,11 @@ bool SurgeStorage::load_wt_wav_portable(std::string fn, Wavetable *wt)
     return true;
 }
 
-std::string SurgeStorage::export_wt_wav_portable(std::string fbase, Wavetable *wt)
+std::string SurgeStorage::export_wt_wav_portable(const fs::path &fname, Wavetable *wt,
+                                                 const std::string &metadata, bool exportForSerum)
 {
-    auto path = userDataPath / "Wavetables" / "Exported";
-    fs::create_directories(path);
-
-    auto fnamePre = fbase + ".wav";
-    auto fname = path / (fbase + ".wav");
-    int fnum = 1;
-
-    while (fs::exists(fname))
-    {
-        fname = path / (fbase + "_" + std::to_string(fnum) + ".wav");
-        fnamePre = fbase + "_" + std::to_string(fnum) + ".wav";
-        fnum++;
-    }
-
     std::string errorMessage = "Unknown error!";
+    std::string clm_string;
 
     {
         std::filebuf wfp;
@@ -570,7 +644,7 @@ std::string SurgeStorage::export_wt_wav_portable(std::string fbase, Wavetable *w
             errorMessage = "Unable to open file " + fname.u8string() + "!";
             errorMessage += std::strerror(errno);
 
-            reportError(errorMessage, "Wavetable Export");
+            reportError(errorMessage, "Export Error");
 
             return "";
         }
@@ -608,12 +682,25 @@ std::string SurgeStorage::export_wt_wav_portable(std::string fbase, Wavetable *w
 
         // OK so how much data do I have.
         unsigned int tableSize = nChannels * bitsPerSample / 8 * wt->n_tables * wt->size;
-        unsigned int dataSize = 4 +          // 'WAVE'
-                                4 + 4 + 18 + // fmt chunk
-                                4 + 4 + tableSize;
+        unsigned int dataSize = 4 +                 // 'WAVE'
+                                4 + 4 + 18 +        // fmt chunk
+                                4 + 4 + tableSize + // data chunk
+                                4 + 4 + 8;          // srgo/srge chunk
 
-        if (!isSample)
-            dataSize += 4 + 4 + 8; // srge chunk
+        // Serum's clm chunk description:
+        // https://www.kvraudio.com/forum/viewtopic.php?p=7266103&sid=708f193e517d29fe94c1c974e911af97#p7266103
+        if (exportForSerum)
+        {
+            std::ostringstream clm_string_stream;
+            clm_string_stream
+                << "<!>" << wt->size << " 10000000" // Flag set for linear interpolation
+                << " wavetable Surge-XT"; // No space and hyphen to keep string length even
+            clm_string = clm_string_stream.str();
+            dataSize += 4 + 4 + clm_string.length() + 1; // null term
+        }
+
+        if (!metadata.empty())
+            dataSize += 4 + 4 + metadata.length() + 1; // null term
 
         w4i(dataSize);
         wfp.sputn("WAVE", 4);
@@ -643,6 +730,13 @@ std::string SurgeStorage::export_wt_wav_portable(std::string fbase, Wavetable *w
             w4i(wt->size);
         }
 
+        if (exportForSerum)
+        {
+            wfp.sputn("clm ", 4);
+            w4i(clm_string.length() + 1);
+            wfp.sputn(clm_string.c_str(), clm_string.length() + 1);
+        }
+
         wfp.sputn("data", 4);
         w4i(tableSize);
 
@@ -651,9 +745,136 @@ std::string SurgeStorage::export_wt_wav_portable(std::string fbase, Wavetable *w
             wfp.sputn(reinterpret_cast<char *>(wt->TableF32WeakPointers[0][i]),
                       wt->size * bitsPerSample / 8);
         }
+
+        if (!metadata.empty())
+        {
+            wfp.sputn("wtmd", 4);
+            w4i(metadata.length() + 1);
+            wfp.sputn(metadata.c_str(), metadata.length() + 1);
+        }
     }
 
-    refresh_wtlist();
-
     return path_to_string(fname);
+}
+
+// Writes a single wavetable frame as a mono 32-bit float WAV.
+static bool write_single_frame_wav(const fs::path &fname, Wavetable *wt, int frame)
+{
+    std::filebuf wfp;
+
+    if (!wfp.open(fname, std::ios::binary | std::ios::out))
+    {
+        return false;
+    }
+
+    auto w4i = [&wfp](unsigned int v) {
+        unsigned char fi[4];
+        for (int i = 0; i < 4; ++i)
+        {
+            fi[i] = (unsigned char)(v & 255);
+            v = v / 256;
+        }
+        wfp.sputn(reinterpret_cast<char *>(fi), sizeof(fi));
+    };
+
+    auto w2i = [&wfp](unsigned int v) {
+        unsigned char fi[2];
+        for (int i = 0; i < 2; ++i)
+        {
+            fi[i] = (unsigned char)(v & 255);
+            v = v / 256;
+        }
+        wfp.sputn(reinterpret_cast<char *>(fi), sizeof(fi));
+    };
+
+    const unsigned int audioFormat = 3; // IEEE float
+    const unsigned int bitsPerSample = 32;
+    const unsigned int sampleRate = 44100;
+    const unsigned int nChannels = 1;
+    const unsigned int bytesPerSample = bitsPerSample / 8;
+
+    unsigned int tableSize = nChannels * bytesPerSample * wt->size;
+    unsigned int dataSize = 4 +                // 'WAVE'
+                            4 + 4 + 16 +       // fmt chunk (id + size + 16 bytes)
+                            4 + 4 + 8 +        // srge chunk (id + size + 8 bytes)
+                            4 + 4 + tableSize; // data chunk (id + size + data)
+
+    wfp.sputn("RIFF", 4);
+    w4i(dataSize);
+    wfp.sputn("WAVE", 4);
+
+    wfp.sputn("fmt ", 4);
+    w4i(16);
+    w2i(audioFormat);
+    w2i(nChannels);
+    w4i(sampleRate);
+    w4i(sampleRate * nChannels * bytesPerSample); // byte rate
+    w2i(nChannels * bytesPerSample);              // block align
+    w2i(bitsPerSample);
+
+    // Single-cycle marker so the frame reimports as one cycle of wt->size samples.
+    wfp.sputn("srge", 4);
+    w4i(8);
+    w4i(1); // version
+    w4i(wt->size);
+
+    wfp.sputn("data", 4);
+    w4i(tableSize);
+    wfp.sputn(reinterpret_cast<char *>(wt->TableF32WeakPointers[0][frame]),
+              wt->size * bytesPerSample);
+
+    return wfp.pubsync() == 0;
+}
+
+std::string SurgeStorage::export_wt_wav_frames_portable(const fs::path &parentDir,
+                                                        const std::string &baseName, Wavetable *wt)
+{
+    // Land each export in its own guaranteed-empty subfolder, inserting a number if the folder
+    // already exists so frames from different exports never mix. The frame files reuse the same
+    // numbered name.
+    std::string folderName = baseName;
+    std::error_code ec;
+
+    // string_to_path (fs::u8path) keeps unicode names intact.
+    fs::path dir = parentDir / string_to_path(folderName + " - Frames");
+    int fnum = 2;
+
+    // Non-throwing exists() so a filesystem error can't escape the FileChooser callback.
+    while (fs::exists(dir, ec))
+    {
+        if (fnum > 99)
+        {
+            reportError("Unable to find a free export folder for " + baseName + "!",
+                        "Export Error");
+            return "";
+        }
+        folderName = baseName + " " + std::to_string(fnum);
+        dir = parentDir / string_to_path(folderName + " - Frames");
+        fnum++;
+    }
+
+    fs::create_directories(dir, ec);
+
+    if (ec)
+    {
+        reportError("Unable to create export folder " + dir.u8string() + "!", "Export Error");
+        return "";
+    }
+
+    for (int i = 0; i < wt->n_tables; ++i)
+    {
+        char idx[8];
+        snprintf(idx, sizeof(idx), "%03d", i + 1);
+
+        auto fname = dir / string_to_path(folderName + " " + idx + ".wav");
+
+        if (!write_single_frame_wav(fname, wt, i))
+        {
+            reportError("Unable to write wavetable frame to " + fname.u8string() + "!",
+                        "Export Error");
+            return "";
+        }
+    }
+
+    return path_to_string(dir);
 }

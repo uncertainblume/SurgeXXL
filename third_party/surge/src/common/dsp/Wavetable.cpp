@@ -26,11 +26,12 @@
 #include "SurgeStorage.h"
 
 #include "sst/basic-blocks/mechanics/endian-ops.h"
-namespace mech = sst::basic_blocks::mechanics;
 
-#if WINDOWS
-#include <intrin.h>
-#endif
+#include <bit>
+#include <algorithm>
+#include <cstring>
+
+namespace mech = sst::basic_blocks::mechanics;
 
 using namespace std;
 
@@ -60,14 +61,6 @@ const int HRFilterI16[64] = {
     -66, -240, 95,    143,   -92,  -74,   72,    31,   -48,   -8,    33,   1};
 
 int min_F32_tables = 3;
-
-#if MAC || LINUX
-bool _BitScanReverse(unsigned int *result, unsigned int bits)
-{
-    *result = __builtin_ctz(bits);
-    return true;
-}
-#endif
 
 //! Calculate the worst-case scenario of the needed samples for a specific wavetable and see if it
 //! fits
@@ -134,6 +127,8 @@ void Wavetable::Copy(Wavetable *wt)
     size = wt->size;
     size_po2 = wt->size_po2;
     flags = wt->flags;
+    data_n_tables = wt->data_n_tables;
+    source_n_tables = wt->source_n_tables;
     dt = wt->dt;
     n_tables = wt->n_tables;
 
@@ -146,8 +141,8 @@ void Wavetable::Copy(Wavetable *wt)
         allocPointers(wt->dataSizes);
     }
 
-    memcpy(TableF32Data, wt->TableF32Data, dataSizes * sizeof(float));
-    memcpy(TableI16Data, wt->TableI16Data, dataSizes * sizeof(short));
+    memcpy(TableF32Data, wt->TableF32Data, wt->dataSizes * sizeof(float));
+    memcpy(TableI16Data, wt->TableI16Data, wt->dataSizes * sizeof(short));
 
     for (int i = 0; i < max_mipmap_levels; i++)
     {
@@ -178,9 +173,88 @@ bool Wavetable::BuildWT(void *wdata, wt_header &wh, bool AppendSilence)
 {
     assert(wdata);
 
-    flags = mech::endian_read_int16LE(wh.flags);
-    n_tables = mech::endian_read_int16LE(wh.n_tables);
-    size = mech::endian_read_int32LE(wh.n_samples);
+    const auto newFlags = mech::endian_read_int16LE(wh.flags);
+    const auto newTables = mech::endian_read_int16LE(wh.n_tables);
+    const int newSize = mech::endian_read_int32LE(wh.n_samples);
+
+    // Reject malformed/oversized headers before writing into the fixed-size
+    // TableF32WeakPointers[max_mipmap_levels][max_subtables] arrays; otherwise a
+    // bogus frame or sample count is an out-of-bounds write. The false return is
+    // surfaced as a load error by load_wt_wt / load_wt_wt_mem.
+    //
+    // Validate before assigning any of it: a rejected header must leave an
+    // already-built wavetable alone, rather than leaving it describing itself with
+    // counts its buffers do not have.
+    if (newSize <= 0 || newSize > max_wtable_size || (unsigned)newTables > (unsigned)max_subtables)
+    {
+        return false;
+    }
+
+    int padding = 0;
+
+    if (AppendSilence)
+    {
+        padding = 3;
+    }
+    else if (newFlags & wtf_is_sample)
+    {
+        // Sample tables need three trailing silent frames.
+        // Existing padding is preserved; only missing frames are appended.
+        int trailing = 0;
+        const auto *bytes = static_cast<const char *>(wdata);
+
+        // Inspect at most 3 trailing frames
+        while (trailing < 3 && trailing < newTables)
+        {
+            const int frameIndex = newTables - 1 - trailing;
+
+            // Index of the first sample in this frame.
+            const size_t firstSample = static_cast<size_t>(frameIndex) * newSize;
+            bool silent = true;
+
+            // If at least one sample is not silent, then the frame is not silent.
+            for (int i = 0; i < newSize && silent; ++i)
+            {
+                const size_t sampleIndex = firstSample + i;
+
+                if (newFlags & wtf_int16)
+                {
+                    int16_t sample;
+                    memcpy(&sample, bytes + sampleIndex * sizeof(sample), sizeof(sample));
+                    silent = sample == 0;
+                }
+                else
+                {
+                    int32_t bits;
+                    memcpy(&bits, bytes + sampleIndex * sizeof(bits), sizeof(bits));
+                    const float sample = std::bit_cast<float>(mech::endian_read_int32LE(bits));
+                    silent = sample == 0.f;
+                }
+            }
+
+            // Stops at the first non-silent frame
+            if (!silent)
+                break;
+
+            // Found new silent frame
+            ++trailing;
+        }
+
+        padding = 3 - trailing;
+
+        // SurgeXXL: a sample that already fills the table has no room for them, and Surge played it without them until
+        // 1.3.4. "Bowed String" of the shipped LinnStrument MPE patches has two: refused, it plays some other wave.
+        padding = std::min(padding, std::max(0, max_subtables - (int)(unsigned)newTables));
+    }
+
+    if ((unsigned)newTables + (unsigned)padding > (unsigned)max_subtables)
+    {
+        return false;
+    }
+
+    flags = newFlags;
+    n_tables = newTables;
+    size = newSize;
 
     size_t req_size = RequiredWTSize(size, n_tables);
 
@@ -190,21 +264,11 @@ bool Wavetable::BuildWT(void *wdata, wt_header &wh, bool AppendSilence)
     }
 
     int wdata_tables = n_tables;
+    data_n_tables = wdata_tables;
 
-    if (AppendSilence)
-    {
-        n_tables += 3; // this "3" should match the "3" in RequiredWTSize
-    }
+    n_tables += padding;
 
-#if WINDOWS
-    unsigned long MSBpos;
-    _BitScanReverse(&MSBpos, size);
-#else
-    unsigned int MSBpos;
-    _BitScanReverse(&MSBpos, size);
-#endif
-
-    size_po2 = MSBpos;
+    size_po2 = std::bit_width(static_cast<unsigned int>(size)) - 1;
 
     dt = 1.0f / size;
 
@@ -239,12 +303,15 @@ bool Wavetable::BuildWT(void *wdata, wt_header &wh, bool AppendSilence)
         }
     }
 
+    // the blob need not be aligned for its sample type
+    const auto *wbytes = static_cast<const char *>(wdata);
+
     if (this->flags & wtf_int16)
     {
         for (int j = 0; j < wdata_tables; j++)
         {
             mech::endian_copyblock16LE(&this->TableI16WeakPointers[0][j][FIRoffsetI16],
-                                       &((short *)wdata)[this->size * j], this->size);
+                                       wbytes + sizeof(int16_t) * this->size * j, this->size);
             if (this->flags & wtf_int16_is_16)
             {
                 i162float_block(&this->TableI16WeakPointers[0][j][FIRoffsetI16],
@@ -261,8 +328,8 @@ bool Wavetable::BuildWT(void *wdata, wt_header &wh, bool AppendSilence)
     {
         for (int j = 0; j < wdata_tables; j++)
         {
-            mech::endian_copyblock32LE((int32_t *)this->TableF32WeakPointers[0][j],
-                                       &((int32_t *)wdata)[this->size * j], this->size);
+            mech::endian_copyblock32LE(this->TableF32WeakPointers[0][j],
+                                       wbytes + sizeof(int32_t) * this->size * j, this->size);
             float2i15_block(this->TableF32WeakPointers[0][j],
                             &this->TableI16WeakPointers[0][j][FIRoffsetI16], this->size);
         }
@@ -285,8 +352,143 @@ bool Wavetable::BuildWT(void *wdata, wt_header &wh, bool AppendSilence)
 
     MipMapWT();
 
+    // Scan for trailing silence once here, so that reading the count later is free
+    ComputeSourceFrameCount();
+
     everBuilt = true;
     return true;
+}
+
+void Wavetable::ComputeSourceFrameCount()
+{
+    source_n_tables = 0;
+
+    if (size <= 0 || n_tables == 0)
+    {
+        return;
+    }
+
+    int nf = (data_n_tables > 0) ? data_n_tables : (int)n_tables;
+    nf = std::min(nf, (int)n_tables);
+
+    if (flags & wtf_is_sample)
+    {
+        // On a sample, trailing silence is padding: either the three frames BuildWT
+        // appends, or however many of those survived a patch round-trip (which rebuilds
+        // with AppendSilence false, so they arrive as ordinary data). Dropping them here
+        // is what keeps a re-slice from growing the table by three frames every time.
+        while (nf > 1)
+        {
+            const float *f = TableF32WeakPointers[0][nf - 1];
+
+            if (!f)
+            {
+                break;
+            }
+
+            bool silent = true;
+
+            for (int i = 0; i < size && silent; ++i)
+            {
+                silent = (f[i] == 0.f);
+            }
+
+            if (!silent)
+            {
+                break;
+            }
+
+            nf--;
+        }
+    }
+
+    source_n_tables = nf;
+}
+
+std::vector<float> Wavetable::FlattenSource() const
+{
+    const int nf = SourceFrameCount();
+
+    if (nf < 1)
+    {
+        return {};
+    }
+
+    std::vector<float> out((size_t)nf * (size_t)size, 0.f);
+
+    for (int j = 0; j < nf; ++j)
+    {
+        if (const float *f = TableF32WeakPointers[0][j])
+        {
+            memcpy(out.data() + (size_t)j * (size_t)size, f, size * sizeof(float));
+        }
+    }
+
+    return out;
+}
+
+bool Wavetable::Reslice(int newSize, int newFrames, int newFlags)
+{
+    if (!everBuilt)
+    {
+        return false;
+    }
+
+    const auto src = FlattenSource();
+
+    if (src.empty())
+    {
+        return false;
+    }
+
+    const bool asSample = (newFlags & wtf_is_sample) != 0;
+    // BuildWT appends three silent frames for a sample, and they have to fit too
+    const int cap = asSample ? (max_subtables - 3) : max_subtables;
+
+    int sz = (newSize > 0) ? newSize : size;
+
+    sz = std::clamp(sz, min_reslice_size, max_wtable_size);
+    // BuildWT derives size_po2 with bit_width and both oscillators mask with size - 1,
+    // so a non-power-of-two frame size is not representable. Round down to one.
+    sz = 1 << (std::bit_width((unsigned int)sz) - 1);
+
+    if (newFrames > 0)
+    {
+        // Frame count is the free variable: shrink the frame size until the requested
+        // count fits in the samples we have, rather than refusing the request.
+        while ((size_t)newFrames * (size_t)sz > src.size() && sz > min_reslice_size)
+        {
+            sz >>= 1;
+        }
+    }
+
+    const int fit = (int)(src.size() / (size_t)sz);
+
+    if (fit < 1)
+    {
+        return false;
+    }
+
+    int frames = (newFrames > 0) ? newFrames : fit;
+
+    // Samples past the last whole frame are truncated, which is the whole point
+    frames = std::min({frames, fit, cap});
+
+    if (frames < 1)
+    {
+        return false;
+    }
+
+    wt_header wh;
+
+    memset(&wh, 0, sizeof(wt_header));
+    wh.n_samples = sz;
+    wh.n_tables = (unsigned short)frames;
+    // We hand BuildWT float data, so the encoding bits from the original load do not
+    // describe it any more. Metadata belongs to the file, not to this table.
+    wh.flags = (unsigned short)(newFlags & ~(wtf_int16 | wtf_int16_is_16 | wtf_has_metadata));
+
+    return BuildWT((void *)src.data(), wh, asSample);
 }
 
 void Wavetable::MipMapWT()
@@ -315,17 +517,30 @@ void Wavetable::MipMapWT()
                 for (int i = 0; i < lsize; i++)
                 {
                     this->TableF32WeakPointers[l][s][i] = 0;
+                    int64_t ival = 0;
+
                     for (int a = 0; a < filter_size; a++)
                     {
                         int srcindex = (i << 1) + a - filter_id_of;
                         int srctable = max(0, s + (srcindex / psize));
                         srcindex = srcindex & (psize - 1);
                         if (srctable < ns)
+                        {
                             this->TableF32WeakPointers[l][s][i] +=
                                 hrfilter[a] * this->TableF32WeakPointers[l - 1][srctable][srcindex];
+                            ival += static_cast<int64_t>(HRFilterI16[a]) *
+                                    this->TableI16WeakPointers[l - 1][srctable]
+                                                              [srcindex + FIRoffsetI16];
+                        }
                     }
+
+                    // These used to be left at zero, which was harmless while only the
+                    // wavetable oscillator played samples: it reads the float tables. The
+                    // window oscillator reads the int16 ones, and picks a mipmap level from
+                    // the read rate, so without these a sample went silent above whatever
+                    // pitch first selected a level other than zero.
                     this->TableI16WeakPointers[l][s][i + FIRoffsetI16] =
-                        0; // not supported in int16 atm
+                        static_cast<short>(std::clamp<int64_t>(ival >> 16, -32768, 32767));
                 }
             }
             else
@@ -339,15 +554,16 @@ void Wavetable::MipMapWT()
                             hrfilter[a] * this->TableF32WeakPointers[l - 1][s][(
                                               ((i << 1) + a - filter_id_of) & (psize - 1))];
                     }
-                    int ival = 0;
+                    int64_t ival = 0;
                     for (int a = 0; a < filter_size; a++)
                     {
-                        ival += HRFilterI16[a] *
+                        ival += static_cast<int64_t>(HRFilterI16[a]) *
                                 this->TableI16WeakPointers[l - 1][s]
                                                           [(((i << 1) + a - 31) & (psize - 1)) +
                                                            FIRoffsetI16];
                     }
-                    this->TableI16WeakPointers[l][s][i + FIRoffsetI16] = ival >> 16;
+                    this->TableI16WeakPointers[l][s][i + FIRoffsetI16] =
+                        static_cast<short>(std::clamp<int64_t>(ival >> 16, -32768, 32767));
                 }
             }
             // float2i16_block(this->TableF32WeakPointers[l][s],this->TableI16WeakPointers[l][s],lsize);

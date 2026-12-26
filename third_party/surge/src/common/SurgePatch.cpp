@@ -20,11 +20,18 @@
  * https://github.com/surge-synthesizer/surge
  */
 
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <list>
+#include <locale>
+#include <regex>
+
 #include "SurgeStorage.h"
 #include "Oscillator.h"
+#include "WavetableOscillator.h"
 #include "SurgeParamConfig.h"
 #include "Effect.h"
-#include <list>
 #include "MSEGModulationHelper.h"
 #include "FormulaModulationHelper.h"
 #include "DebugHelpers.h"
@@ -33,12 +40,13 @@
 #include "UserDefaults.h"
 #include "version.h"
 #include "fmt/core.h"
-#include <locale>
 #include <fmt/format.h>
 #include "UnitConversions.h"
 
+#include "binn/binn.h"
 #include "sst/basic-blocks/mechanics/endian-ops.h"
 #include "PatchFileHeaderStructs.h"
+#include "zstd.h"
 
 namespace mech = sst::basic_blocks::mechanics;
 
@@ -103,6 +111,7 @@ SurgePatch::SurgePatch(SurgeStorage *storage)
         param_ptr.push_back(this->fx[fx].type.assign(
             p_id.next(), 0, "type", "FX Type", fmt::format("{}/type", fxslot_shortoscname[fx]),
             ct_fxtype, Surge::Skin::FX::fx_type, 0, cg_FX, fx, false, kHorizontal));
+
         for (int p = 0; p < n_fx_params; p++)
         {
             auto conn = Surge::Skin::Connector::connectorByID("fx.param_" + std::to_string(p + 1));
@@ -153,9 +162,9 @@ SurgePatch::SurgePatch(SurgeStorage *storage)
         {
             // Initialize the display name here
             scene[sc].osc[osc].wavetable_display_name = "";
-            scene[sc].osc[osc].wavetable_formula = "";
-            scene[sc].osc[osc].wavetable_formula_nframes = 10;
-            scene[sc].osc[osc].wavetable_formula_res_base = 5;
+            scene[sc].osc[osc].wavetable_script = "";
+            scene[sc].osc[osc].wavetable_script_nframes = 10;
+            scene[sc].osc[osc].wavetable_script_res_base = 5;
 
             a->push_back(scene[sc].osc[osc].type.assign(
                 p_id.next(), id_s++, "type", "Type",
@@ -671,40 +680,80 @@ SurgePatch::SurgePatch(SurgeStorage *storage)
     // Assign the dynamic name handlers
     static struct : public ParameterDynamicNameFunction
     {
+        const std::string *formulaLabel(const Parameter *p) const
+        {
+            if (!p || !p->storage)
+            {
+                return nullptr;
+            }
+
+            auto cge = p->ctrlgroup_entry - ms_lfo1;
+            auto &lf = p->storage->getPatch().scene[p->scene - 1].lfo[cge];
+
+            if (lf.shape.val.i != lt_formula)
+            {
+                return nullptr;
+            }
+
+            auto &fs = p->storage->getPatch().formulamods[p->scene - 1][cge];
+
+            if (!fs.labels)
+            {
+                return nullptr;
+            }
+
+            switch (p->ctrltype)
+            {
+            case ct_lfoamplitude:
+                return &fs.labels->amplitude;
+            case ct_lfodeform:
+                return &fs.labels->deform;
+            case ct_lfophaseshuffle:
+                return &fs.labels->phase;
+            case ct_lforate_deactivatable:
+                return &fs.labels->rate;
+            default:
+                return nullptr;
+            }
+        }
+
         const char *getName(const Parameter *p) const override
         {
             static char res[TXT_SIZE];
 
-            if (p && p->storage)
+            // Check for Formula script-set label for the four main LFO sliders
+            auto l = formulaLabel(p);
+            if (l && !l->empty())
             {
-                auto cge = p->ctrlgroup_entry - ms_lfo1;
-                auto lf = &(p->storage->getPatch().scene[p->scene - 1].lfo[cge]);
-                auto tp = lf->shape.val.i;
+                snprintf(res, TXT_SIZE, "%s", l->c_str());
+                return res;
+            }
 
-                switch (tp)
+            // Phase slider has a dynamic default for the Step Sequencer
+            if (p->ctrltype == ct_lfophaseshuffle)
+            {
+                if (p->storage)
                 {
-                case lt_stepseq:
-                    if (lf->rate.deactivated)
-                    {
-                        snprintf(res, TXT_SIZE, "Phase");
-                    }
-                    else
+                    auto cge = p->ctrlgroup_entry - ms_lfo1;
+                    auto &lf = p->storage->getPatch().scene[p->scene - 1].lfo[cge];
+                    if (lf.shape.val.i == lt_stepseq && !lf.rate.deactivated)
                     {
                         snprintf(res, TXT_SIZE, "Shuffle");
                     }
-                    break;
-                default:
-                    snprintf(res, TXT_SIZE, "Phase");
-                    break;
+                    else
+                    {
+                        snprintf(res, TXT_SIZE, "Phase");
+                    }
                 }
+                else
+                {
+                    snprintf(res, TXT_SIZE, "Phase/Shuffle");
+                }
+                return res;
             }
-            else
-            {
-                snprintf(res, TXT_SIZE, "Phase/Shuffle");
-            }
-            return res;
+            return p->dispname;
         }
-    } lfoPhaseName;
+    } lfoSliderName;
 
     // Assign the dynamic deactivation handlers
     static struct OscAudioInDeact : public ParameterDynamicDeactivationFunction
@@ -768,9 +817,12 @@ SurgePatch::SurgePatch(SurgeStorage *storage)
 
         for (int lf = 0; lf < n_lfos; ++lf)
         {
-            scene[sc].lfo[lf].start_phase.dynamicName = &lfoPhaseName;
             scene[sc].lfo[lf].start_phase.dynamicDeactivation = &lfoRatePhaseDeact;
             scene[sc].lfo[lf].rate.dynamicDeactivation = &lfoRatePhaseDeact;
+            scene[sc].lfo[lf].start_phase.dynamicName = &lfoSliderName;
+            scene[sc].lfo[lf].rate.dynamicName = &lfoSliderName;
+            scene[sc].lfo[lf].deform.dynamicName = &lfoSliderName;
+            scene[sc].lfo[lf].magnitude.dynamicName = &lfoSliderName;
 
             auto *curr = &(scene[sc].lfo[lf].delay), *end = &(scene[sc].lfo[lf].release);
 
@@ -897,6 +949,13 @@ void SurgePatch::init_default_values()
         scene[sc].lowcut.deactivated = false;
         scene[sc].lowcut.per_voice_processing = false;
 
+        for (int i = 0; i < n_filterunits_per_scene; i++)
+        {
+            scene[sc].filterunit[i].type.deactivated = false;
+        }
+
+        scene[sc].wsunit.type.deactivated = false;
+
         for (int i = 0; i < n_egs; i++)
         {
             scene[sc].adsr[i].a.val.f = scene[sc].adsr[i].a.val_min.f;
@@ -978,14 +1037,18 @@ void SurgePatch::init_default_values()
 
 SurgePatch::~SurgePatch() { free(patchptr); }
 
-void SurgePatch::copy_scenedata(pdata *d, int scene)
+void SurgePatch::copy_scenedata(pdata *d, pdata *dUnmod, int scene)
 {
+
     int s = scene_start[scene];
     for (int i = 0; i < n_scene_params; i++)
     {
         // if (param_ptr[i+s]->valtype == vt_float)
         // d[i].f = param_ptr[i+s]->val.f;
         d[i].i = param_ptr[i + s]->val.i;
+
+        if (param_ptr[i + s]->ctrlgroup == cg_OSC)
+            dUnmod[i].f = d[i].f;
     }
 
     for (int i = 0; i < paramModulationCount; ++i)
@@ -1058,6 +1121,24 @@ void SurgePatch::update_controls(
     bool from_streaming // we are loading from a patch
 )
 {
+    if (from_streaming)
+    {
+        // all values are sanitized below, but that relies on a correct spawn of the
+        // oscillator and fx type, so pre-sanitize the type values
+        for (auto &sc : scene)
+        {
+            for (auto &o : sc.osc)
+            {
+                o.type.sanitizeStreamedValue();
+            }
+        }
+
+        for (auto &f : fx)
+        {
+            f.type.sanitizeStreamedValue();
+        }
+    }
+
     int sn = 0;
     for (auto &sc : scene)
     {
@@ -1068,7 +1149,7 @@ void SurgePatch::update_controls(
 
             unsigned char mbuf alignas(16)[oscillator_buffer_size];
             Oscillator *t_osc =
-                spawn_osc(sc.osc[osc].type.val.i, storage, &sc.osc[osc], nullptr, mbuf);
+                spawn_osc(sc.osc[osc].type.val.i, storage, &sc.osc[osc], nullptr, nullptr, mbuf);
             if (t_osc)
             {
                 t_osc->init_ctrltypes(sn, osc);
@@ -1103,101 +1184,12 @@ void SurgePatch::update_controls(
                 }
             }
         }
-    }
-}
 
-// BASE 64 SUPPORT, THANKS TO:
-// https://renenyffenegger.ch/notes/development/Base64/Encoding-and-decoding-base-64-with-cpp
-static const std::string base64_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                                        "abcdefghijklmnopqrstuvwxyz"
-                                        "0123456789+/";
-
-static inline bool is_base64(unsigned char c) { return (isalnum(c) || (c == '+') || (c == '/')); }
-
-std::string base64_encode(unsigned char const *bytes_to_encode, unsigned int in_len)
-{
-    std::string ret;
-    int i = 0;
-    int j = 0;
-    unsigned char char_array_3[3];
-    unsigned char char_array_4[4];
-
-    while (in_len--)
-    {
-        char_array_3[i++] = *(bytes_to_encode++);
-        if (i == 3)
+        for (auto *p : param_ptr)
         {
-            char_array_4[0] = (char_array_3[0] & 0xfc) >> 2;
-            char_array_4[1] = ((char_array_3[0] & 0x03) << 4) + ((char_array_3[1] & 0xf0) >> 4);
-            char_array_4[2] = ((char_array_3[1] & 0x0f) << 2) + ((char_array_3[2] & 0xc0) >> 6);
-            char_array_4[3] = char_array_3[2] & 0x3f;
-
-            for (i = 0; (i < 4); i++)
-                ret += base64_chars[char_array_4[i]];
-            i = 0;
+            p->sanitizeStreamedValue();
         }
     }
-
-    if (i)
-    {
-        for (j = i; j < 3; j++)
-            char_array_3[j] = '\0';
-
-        char_array_4[0] = (char_array_3[0] & 0xfc) >> 2;
-        char_array_4[1] = ((char_array_3[0] & 0x03) << 4) + ((char_array_3[1] & 0xf0) >> 4);
-        char_array_4[2] = ((char_array_3[1] & 0x0f) << 2) + ((char_array_3[2] & 0xc0) >> 6);
-
-        for (j = 0; (j < i + 1); j++)
-            ret += base64_chars[char_array_4[j]];
-
-        while ((i++ < 3))
-            ret += '=';
-    }
-
-    return ret;
-}
-
-std::string base64_decode(std::string const &encoded_string)
-{
-    int in_len = encoded_string.size();
-    int i = 0;
-    int j = 0;
-    int in_ = 0;
-    unsigned char char_array_4[4], char_array_3[3];
-    std::string ret;
-
-    while (in_len-- && (encoded_string[in_] != '=') && is_base64(encoded_string[in_]))
-    {
-        char_array_4[i++] = encoded_string[in_];
-        in_++;
-        if (i == 4)
-        {
-            for (i = 0; i < 4; i++)
-                char_array_4[i] = base64_chars.find(char_array_4[i]);
-
-            char_array_3[0] = (char_array_4[0] << 2) + ((char_array_4[1] & 0x30) >> 4);
-            char_array_3[1] = ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
-            char_array_3[2] = ((char_array_4[2] & 0x3) << 6) + char_array_4[3];
-
-            for (i = 0; (i < 3); i++)
-                ret += char_array_3[i];
-            i = 0;
-        }
-    }
-
-    if (i)
-    {
-        for (j = 0; j < i; j++)
-            char_array_4[j] = base64_chars.find(char_array_4[j]);
-
-        char_array_3[0] = (char_array_4[0] << 2) + ((char_array_4[1] & 0x30) >> 4);
-        char_array_3[1] = ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
-
-        for (j = 0; (j < i - 1); j++)
-            ret += char_array_3[j];
-    }
-
-    return ret;
 }
 
 void SurgePatch::load_patch(const void *data, int datasize, bool preset)
@@ -1210,11 +1202,25 @@ void SurgePatch::load_patch(const void *data, int datasize, bool preset)
     assert(data);
     void *end = (char *)data + datasize;
     patch_header *ph = (patch_header *)data;
-    ph->xmlsize = mech::endian_read_int32LE(ph->xmlsize);
 
     if (!memcmp(ph->tag, "sub3", 4))
     {
+        // the reads below swap in place, so require the whole header first
+        if (datasize < (int)sizeof(patch_header))
+        {
+            return;
+        }
+
+        ph->xmlsize = mech::endian_read_int32LE(ph->xmlsize);
+
         char *dr = (char *)data + sizeof(patch_header);
+
+        // xmlsize comes from the file; keep dr inside the buffer
+        if (ph->xmlsize > (unsigned int)(datasize - (int)sizeof(patch_header)))
+        {
+            return;
+        }
+
         load_xml(dr, ph->xmlsize, preset);
         dr += ph->xmlsize;
 
@@ -1225,8 +1231,20 @@ void SurgePatch::load_patch(const void *data, int datasize, bool preset)
                 ph->wtsize[sc][osc] = mech::endian_read_int32LE(ph->wtsize[sc][osc]);
                 if (ph->wtsize[sc][osc])
                 {
+                    // the header has to fit, not merely begin before the end
+                    if (dr + sizeof(wt_header) > (char *)end)
+                        return;
+
                     wt_header *wth = (wt_header *)dr;
-                    if (wth > end)
+
+                    // BuildWT copies per these counts, not wtsize, so the frames must be here
+                    const size_t sampleWidth = (mech::endian_read_int16LE(wth->flags) & wtf_int16)
+                                                   ? sizeof(short)
+                                                   : sizeof(float);
+                    const size_t wtBytes = sampleWidth * mech::endian_read_int16LE(wth->n_tables) *
+                                           mech::endian_read_int32LE(wth->n_samples);
+
+                    if (wtBytes > (size_t)((char *)end - dr - sizeof(wt_header)))
                         return;
 
                     scene[sc].osc[osc].wt.queue_id = -1;
@@ -1237,7 +1255,30 @@ void SurgePatch::load_patch(const void *data, int datasize, bool preset)
                     void *d = (void *)((char *)dr + sizeof(wt_header));
 
                     storage->waveTableDataMutex.lock();
-                    scene[sc].osc[osc].wt.BuildWT(d, *wth, false);
+                    const bool wtBuilt = scene[sc].osc[osc].wt.BuildWT(d, *wth, false);
+
+                    if (!wtBuilt)
+                    {
+                        // The header passed the bounds checks above, so this is a frame or
+                        // sample count BuildWT itself rejects. Say so rather than carrying
+                        // on: an oscillator left with no wavetable at all reads garbage,
+                        // and trips the assert in save_patch if the patch is saved again.
+                        std::cerr << "Wavetable in scene " << (char)('A' + sc) << " oscillator "
+                                  << (osc + 1) << " could not be built; possible patch corruption."
+                                  << std::endl;
+
+                        if (!scene[sc].osc[osc].wt.everBuilt)
+                        {
+                            // Nothing usable was ever here, so queue the default rather
+                            // than leaving the oscillator pointing at an empty table
+                            scene[sc].osc[osc].wt.queue_id = 0;
+                        }
+                    }
+
+                    // The osc's WT was just replaced by the loaded patch so invalidate any
+                    // in-progress WT script job for it. Bump inside the mutex so the worker's
+                    // re-check sees it.
+                    storage->wtGenPublishToken[sc * n_oscs + osc]++;
 
                     bool hadName{true};
 
@@ -1257,7 +1298,11 @@ void SurgePatch::load_patch(const void *data, int datasize, bool preset)
 
                     storage->waveTableDataMutex.unlock();
 
-                    if (hadName && scene[sc].osc[osc].wt.current_id < 0)
+                    // A re-sliced table no longer matches the file it was named after, so
+                    // don't re-attach it to that wt_list entry: doing so would make undo
+                    // reload the pristine file and silently discard the edit.
+                    if (hadName && scene[sc].osc[osc].wt.current_id < 0 &&
+                        !(scene[sc].osc[osc].wt.flags & wtf_user_modified))
                     {
                         for (int i = 0;
                              i < storage->wt_list.size() && scene[sc].osc[osc].wt.current_id < 0;
@@ -1271,7 +1316,62 @@ void SurgePatch::load_patch(const void *data, int datasize, bool preset)
                         }
                     }
 
+                    // Before the play count deform existed, a sample in the Wavetable
+                    // oscillator always read the unison voice count as a play count and
+                    // collapsed to one voice. Record that on load so these patches keep
+                    // playing the way they always have; an oscillator saved from here on
+                    // carries its own deform and gets real unison by default.
+                    if (streamingRevision <= 30 && scene[sc].osc[osc].type.val.i == ot_wavetable &&
+                        (scene[sc].osc[osc].wt.flags & wtf_is_sample))
+                    {
+                        scene[sc].osc[osc].p[WavetableOscillator::wt_unison_voices].deform_type =
+                            WavetableOscillator::SAMPLE_PLAY_COUNT;
+
+                        // The old countdown stopped decrementing at 7, so any voice count
+                        // from there up looped forever rather than playing that many times.
+                        // The count now means what it says across its whole range, so the
+                        // patches that were relying on that need the loop flag to keep
+                        // sustaining.
+                        if (scene[sc].osc[osc].p[WavetableOscillator::wt_unison_voices].val.i >= 7)
+                        {
+                            scene[sc].osc[osc].wt.flags |= wtf_loop_sample;
+                        }
+                    }
+
+                    // These sounded as wavetables, because the Window oscillator ignored the
+                    // flag, so honoring it now would turn them into oneshots
+                    if (streamingRevision <= 30 && scene[sc].osc[osc].type.val.i == ot_window &&
+                        (scene[sc].osc[osc].wt.flags & wtf_is_sample))
+                    {
+                        scene[sc].osc[osc].wt.flags &= ~(wtf_is_sample | wtf_loop_sample);
+                    }
+
                     dr += ph->wtsize[sc][osc];
+                }
+            }
+        }
+        for (auto &i : fx)
+        {
+            i.user_data.clear();
+        }
+        if (dr < end)
+        {
+            if (streamingRevision <= 28)
+            {
+                dr += load_arbitrary_block_storage(dr, (char *)end - dr);
+            }
+            else
+            {
+                // Started putting the size in the xml so that we could tack more on to the end.
+                if (static_cast<std::size_t>((char *)end - dr) < claimedArbitraryBlockStorageSize)
+                {
+                    std::cerr << "Missing arbitrary block storage data at the end of the patch, "
+                                 "possible patch corruption."
+                              << std::endl;
+                }
+                else
+                {
+                    dr += load_arbitrary_block_storage(dr, claimedArbitraryBlockStorageSize);
                 }
             }
         }
@@ -1290,6 +1390,18 @@ unsigned int SurgePatch::save_patch(void **data)
     // void **xmldata = new void*();
     void *xmldata = 0;
     patch_header header;
+    std::vector<std::uint8_t> arbdata;
+
+    arbdata = save_arbitrary_block_storage();
+    if (arbdata.size() > std::numeric_limits<int32_t>::max())
+    {
+        claimedArbitraryBlockStorageSize = 0;
+        arbdata.clear();
+    }
+    else
+    {
+        claimedArbitraryBlockStorageSize = arbdata.size();
+    }
 
     memcpy(header.tag, "sub3", 4);
     size_t xmlsize = save_xml(&xmldata);
@@ -1317,6 +1429,7 @@ unsigned int SurgePatch::save_patch(void **data)
         }
     }
     psize += xmlsize + sizeof(patch_header);
+    psize += arbdata.size();
     if (patchptr)
         free(patchptr);
     patchptr = malloc(psize);
@@ -1344,19 +1457,343 @@ unsigned int SurgePatch::save_patch(void **data)
                 wth[sc][osc].flags = mech::endian_write_int16LE(wth[sc][osc].flags | wtf_int16);
 
                 memcpy(dw, &wth[sc][osc], sizeof(wt_header));
-                short *fp = (short *)(char *)(dw + sizeof(wt_header));
+                // the xml before it leaves this at any byte offset
+                char *fp = dw + sizeof(wt_header);
 
                 for (int j = 0; j < n_tables; j++)
                 {
                     mech::endian_copyblock16LE(
-                        &fp[j * n_samples],
+                        fp + sizeof(int16_t) * j * n_samples,
                         &scene[sc].osc[osc].wt.TableI16WeakPointers[0][j][FIRoffsetI16], n_samples);
                 }
                 dw += wtsize;
             }
         }
     }
+    // Append the arbitrary data.
+    memcpy(dw, arbdata.data(), arbdata.size());
+
     return psize;
+}
+
+bool SurgePatch::writeOscSnapshotsToBinn(binn *oscmap, const OscillatorStorage &osc)
+{
+    bool any = false;
+    for (int slot = 0; slot < n_wt_snapshots; ++slot)
+    {
+        const auto &snap = osc.wtSnapshots[slot];
+        if (!snap || !snap->everBuilt)
+            continue;
+
+        binn *frames = binn_list();
+        for (std::uint32_t t = 0; t < snap->n_tables; ++t)
+        {
+            binn_list_add_blob(frames, snap->TableF32WeakPointers[0][t],
+                               snap->size * sizeof(float));
+        }
+        binn_object_set_list(oscmap, fmt::format("snap_{}", slot).c_str(), frames);
+        binn_free(frames);
+        any = true;
+    }
+    return any;
+}
+
+bool SurgePatch::readOscSnapshotsFromBinn(binn *oscmap, OscillatorStorage &osc,
+                                          SurgeStorage *storage)
+{
+    assert(storage);
+
+    // Snapshot writes (snap->BuildWT/reset below) must exclude the copy-on-mutate
+    // SnapshotBundle rebuild. Take wtSnapshotMutex for the whole rebuild and bump the
+    // version once.
+    std::lock_guard<std::mutex> snapGuard(storage->wtSnapshotMutex);
+    bool any = false;
+    for (int slot = 0; slot < n_wt_snapshots; ++slot)
+    {
+        binn frames;
+        if (!binn_object_get_value(oscmap, fmt::format("snap_{}", slot).c_str(), &frames))
+            continue;
+        if (frames.type != BINN_LIST)
+        {
+            std::cerr << "Snapshot frames list missing or malformed; possibly corrupted patch."
+                      << std::endl;
+            continue;
+        }
+
+        int ntables = binn_count(&frames);
+        if (ntables <= 0 || ntables > max_subtables)
+        {
+            std::cerr << "Snapshot table count out of range; possibly corrupted patch."
+                      << std::endl;
+            continue;
+        }
+
+        binn first;
+        if (!binn_list_get_value(&frames, 1, &first) || first.type != BINN_BLOB)
+        {
+            std::cerr << "Snapshot frame blob missing or malformed; possibly corrupted patch."
+                      << std::endl;
+            continue;
+        }
+        int nsamples = binn_size(&first) / sizeof(float);
+        if (nsamples <= 0 || nsamples > max_wtable_size)
+        {
+            std::cerr << "Snapshot sample count out of range; possibly corrupted patch."
+                      << std::endl;
+            continue;
+        }
+
+        std::vector<float> data(static_cast<size_t>(ntables) * nsamples);
+        binn_iter fiter;
+        binn frame;
+        binn_iter_init(&fiter, &frames, BINN_LIST);
+        int t = 0;
+        while (binn_list_next(&fiter, &frame))
+        {
+            if (frame.type != BINN_BLOB ||
+                binn_size(&frame) != nsamples * static_cast<int>(sizeof(float)))
+                break;
+            std::memcpy(data.data() + static_cast<size_t>(t) * nsamples, frame.ptr,
+                        nsamples * sizeof(float));
+            t++;
+        }
+        if (t != ntables)
+        {
+            std::cerr << "Snapshot frame count mismatch; possibly corrupted patch." << std::endl;
+            continue;
+        }
+
+        wt_header wh{};
+        wh.n_samples = nsamples;
+        wh.n_tables = ntables;
+        wh.flags = 0;
+
+        auto &snap = osc.wtSnapshots[slot];
+        snap = std::make_unique<Wavetable>();
+
+        snap->BuildWT(data.data(), wh, false);
+
+        if (!snap->everBuilt)
+        {
+            snap.reset();
+        }
+        else
+        {
+            any = true;
+        }
+    }
+
+    if (any)
+    {
+        osc.wtSnapshotsVersion++;
+    }
+
+    return any;
+}
+
+std::vector<std::uint8_t> SurgePatch::save_arbitrary_block_storage()
+{
+    binn *map = binn_object();
+    for (int fx = 0; fx < n_fx_slots; fx++)
+    {
+        binn *fxmap = binn_object();
+        for (auto &kv : this->fx[fx].user_data)
+        {
+            binn_object_set_blob(fxmap, kv.first.c_str(), kv.second->data(), kv.second->size());
+        }
+        std::string key = fmt::format("fx{}", fx);
+        binn_object_set_object(map, key.c_str(), fxmap);
+        binn_free(fxmap);
+    }
+
+    // User opt-in for patch files, always include for DAW state saves.
+    if (snapshotsStoredInPatch || (dawExtraState.isPopulated && hasAnySnapshots()))
+    {
+        for (int sc = 0; sc < n_scenes; sc++)
+        {
+            for (int osc = 0; osc < n_oscs; osc++)
+            {
+                binn *oscmap = binn_object();
+                writeOscSnapshotsToBinn(oscmap, scene[sc].osc[osc]);
+                std::string key = fmt::format("osc_{}_{}", sc, osc);
+                binn_object_set_object(map, key.c_str(), oscmap);
+                binn_free(oscmap);
+            }
+        }
+    }
+
+    // Now compress it with zstd
+    auto size = binn_size(map);
+    void *ptr = binn_ptr(map);
+
+    if (static_cast<std::uint64_t>(size) > maxArbitraryBlockStorageSize)
+    {
+        storage->reportError(
+            fmt::format("This patch carries {} bytes of impulse responses and wavetable "
+                        "snapshots, which is more than the {} MB a patch can hold. The patch "
+                        "will be saved without them, so they will not be there when it is "
+                        "loaded again!",
+                        size, maxArbitraryBlockStorageSize / (1024 * 1024)),
+            "Patch Write Error");
+        binn_free(map);
+        return {};
+    }
+
+    auto compressedSize = ZSTD_compressBound(size);
+    std::vector<std::uint8_t> buf(compressedSize);
+    compressedSize = ZSTD_compress(buf.data(), compressedSize, ptr, size, 3);
+    if (ZSTD_isError(compressedSize))
+    {
+        compressedSize = 0;
+    }
+    buf.resize(compressedSize);
+    binn_free(map);
+    return buf;
+}
+
+unsigned int SurgePatch::load_arbitrary_block_storage(const void *data, std::size_t remainder)
+{
+    // This should be a zstd compressed block.
+    auto decompressedSize = ZSTD_getFrameContentSize(data, remainder);
+    if (decompressedSize == ZSTD_CONTENTSIZE_UNKNOWN || decompressedSize == ZSTD_CONTENTSIZE_ERROR)
+    {
+        // Possibly old patch, possibly corrupted data, either way we can't.
+        // Same for the rest of these "return 0"s.
+        return 0;
+    }
+
+    if (decompressedSize > maxArbitraryBlockStorageSize)
+    {
+        storage->reportError(
+            fmt::format("This patch claims to carry {} bytes of impulse responses and wavetable "
+                        "snapshots, which is more than the {} MB a patch can hold. This almost "
+                        "definitely means that the patch is corrupted, so as a safety measure "
+                        "they will not be loaded!",
+                        decompressedSize, maxArbitraryBlockStorageSize / (1024 * 1024)),
+            "Load Error");
+        return 0;
+    }
+
+    sst::cpputils::DynArray<std::uint8_t> decompressed(decompressedSize);
+    decompressedSize = ZSTD_decompress(decompressed.data(), decompressedSize, data, remainder);
+    if (ZSTD_isError(decompressedSize))
+    {
+        std::cerr << "Failed to decompress arbdata; possibly corrupted patch." << std::endl;
+        return 0;
+    }
+
+    if (decompressedSize < sizeof(binn_struct))
+    {
+        std::cerr << "Failed to create binn; possibly corrupted patch." << std::endl;
+        return 0;
+    }
+
+    data = decompressed.data();
+
+    int sz = static_cast<int>(decompressedSize);
+    if (!binn_is_valid_ex(data, NULL, NULL, &sz))
+    {
+        std::cerr
+            << "Failed to find binn or it was not the reported size; possibly corrupted patch."
+            << std::endl;
+        return 0;
+    }
+    binn *b = binn_open_ex(data, sz);
+
+    std::regex fx_regex("fx([0-9]+)");
+    std::regex osc_regex("osc_([0-9]+)_([0-9]+)");
+    binn_iter outer;
+    binn obj;
+    char key[256];
+    binn_iter_init(&outer, b, BINN_OBJECT);
+    while (binn_object_next(&outer, key, &obj))
+    {
+        if (obj.type != BINN_OBJECT)
+        {
+            std::cerr << "Binn value not an object, possible patch corruption." << std::endl;
+            continue;
+        }
+
+        std::cmatch m;
+        // Try deserializing FX.
+        if (std::regex_match(key, m, fx_regex))
+        {
+            int id = -1;
+            try
+            {
+                id = std::stoi(m[1].str());
+            }
+            catch (std::invalid_argument const &ex)
+            {
+                std::cerr << "Error deserializing " << key << "; possible patch corruption."
+                          << std::endl;
+                continue;
+            }
+
+            if (id < 0 || id >= n_fx_slots)
+            {
+                std::cerr << "FX index out of range in " << key << "; skipping." << std::endl;
+                continue;
+            }
+
+            // Deserialize the FX data.
+            std::unordered_map<std::string, std::shared_ptr<std::vector<std::uint8_t>>> &arb =
+                this->fx[id].user_data;
+            binn_iter inner;
+            binn data;
+            char fxkey[256];
+            binn_iter_init(&inner, &obj, BINN_OBJECT);
+            while (binn_object_next(&inner, fxkey, &data))
+            {
+                if (data.type != BINN_BLOB)
+                {
+                    std::cerr << "Binn value for " << fxkey
+                              << " is not a blob, possible patch corruption." << std::endl;
+                    continue;
+                }
+
+                std::string converted = std::string(fxkey);
+                std::shared_ptr<std::vector<std::uint8_t>> &vdata = arb[converted];
+                if (!vdata)
+                    vdata = std::make_shared<std::vector<std::uint8_t>>(binn_size(&data));
+                else
+                    vdata->resize(binn_size(&data));
+                std::memcpy(vdata->data(), data.ptr, binn_size(&data));
+            }
+        }
+
+        // Try deserializing oscillator snapshot data.
+        else if (std::regex_match(key, m, osc_regex))
+        {
+            int sc = -1, osc = -1;
+            try
+            {
+                sc = std::stoi(m[1].str());
+                osc = std::stoi(m[2].str());
+            }
+            catch (std::invalid_argument const &ex)
+            {
+                std::cerr << "Error deserializing " << key << "; possible patch corruption."
+                          << std::endl;
+                continue;
+            }
+
+            if (sc < 0 || sc >= n_scenes || osc < 0 || osc >= n_oscs)
+            {
+                std::cerr << "Osc index out of range in " << key << "; skipping." << std::endl;
+                continue;
+            }
+
+            // Rebuild wavetable snapshots from the stored frame lists.
+            if (readOscSnapshotsFromBinn(&obj, scene[sc].osc[osc], storage))
+            {
+                snapshotsStoredInPatch = true;
+            }
+        }
+    }
+
+    binn_free(b);
+    return sz;
 }
 
 Parameter *SurgePatch::parameterFromOSCName(std::string oscName)
@@ -1388,14 +1825,12 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
 
     if (datasize >= (1 << 22))
     {
-        auto msg = fmt::format(
-            "The patch that we attempted to load has a very large header ({:d} bytes), "
-            "which is larger than our safety threshold of 4 megabytes. This almost definitely "
-            "means that the patch header is corrupted, so Surge XT will not "
-            "proceed with loading!",
-            datasize);
+        auto msg = fmt::format("The patch has a header larger than 4 MB. This almost definitely "
+                               "means that the header is corrupted, so as a safety measure, the "
+                               "patch won't be loaded!",
+                               datasize);
 
-        storage->reportError(msg, "Patch Load Error");
+        storage->reportError(msg, "Load Error");
 
         return;
     }
@@ -1421,6 +1856,13 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
     for (auto &i : fx)
     {
         i.type.val.i = fxt_off;
+
+        // Effects aren't respawned until update_controls() runs after this unstream, so clear the
+        // types. Otherwise the previous effect's ranges and flags clamp the incoming values.
+        for (auto &p : i.p)
+        {
+            p.set_type(ct_none);
+        }
     }
 
     TiXmlElement *patch = TINYXML_SAFE_TO_ELEMENT(doc.FirstChild("patch"));
@@ -1504,15 +1946,32 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
 
             while (tag)
             {
-                std::string tagName = tag->Attribute("tag");
-                tags.emplace_back(tagName);
+                // Attribute returns null when it isn't there, and patches arrive
+                // from other people, so a <tag/> without one would build a
+                // std::string from nullptr rather than simply having no name.
+                const char *tagName = tag->Attribute("tag");
+
+                if (tagName)
+                {
+                    tags.emplace_back(tagName);
+                }
+
                 tag = TINYXML_SAFE_TO_ELEMENT(tag->NextSiblingElement("tag"));
             }
         }
     }
 
+    TiXmlElement *serialization = TINYXML_SAFE_TO_ELEMENT(patch->FirstChild("serialization"));
+    if (serialization)
+    {
+        serialization->QueryIntAttribute("absSize", &claimedArbitraryBlockStorageSize);
+    }
+
     TiXmlElement *parameters = TINYXML_SAFE_TO_ELEMENT(patch->FirstChild("parameters"));
-    assert(parameters);
+    if (!parameters)
+    {
+        return;
+    }
     int n = param_ptr.size();
 
     // delete volume (below streaming version 17) & fx_bypass if it's a preset
@@ -1579,6 +2038,8 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
                 {
                     param_ptr[i]->val.f = param_ptr[i]->val_default.f;
                 }
+
+                param_ptr[i]->miditakeover_status = sts_waiting_for_first_look;
             }
             else
             {
@@ -1814,6 +2275,15 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
                             // Explicitly set scene to A. See #2285
                             t.source_scene = 0;
                         }
+
+                        // source_scene only disambiguates modulators which exist once per
+                        // scene. Streams written before #4960 tagged macros and MIDI
+                        // controllers with whichever scene happened to be active, which then
+                        // hides the routing from that modulator's menu. See #8053.
+                        if (!isModulatorDistinctPerScene((modsources)t.source_id))
+                        {
+                            t.source_scene = 0;
+                        }
                     }
 
                     int muted = 0;
@@ -1847,7 +2317,26 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
                         t.destination_id = i;
                     }
 
-                    modlist->push_back(t);
+                    //  make sure returned indices are in bounds of sources and targets
+                    //  before applying
+                    const int maxDestinationId = (sceneId != 0) ? n_scene_params : n_global_params;
+
+                    if (t.source_id <= 0 || t.source_id >= n_modsources || t.source_scene < 0 ||
+                        t.source_scene >= n_scenes || t.source_index < 0 || t.destination_id < 0 ||
+                        t.destination_id >= maxDestinationId)
+                    {
+                        std::ostringstream oss;
+
+                        oss << "Dropped an out of range modulation routing while loading the "
+                            << "patch: source " << t.source_id << ", scene " << t.source_scene
+                            << ", index " << t.source_index << ", destination " << t.destination_id
+                            << ".";
+                        storage->reportError(oss.str(), "Patch Load Error");
+                    }
+                    else
+                    {
+                        modlist->push_back(t);
+                    }
                 }
 
                 mr = TINYXML_SAFE_TO_ELEMENT(mr->NextSibling("modrouting"));
@@ -1879,6 +2368,7 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
 
     // Default hardclip value
     storage->hardclipMode = SurgeStorage::HARDCLIP_TO_18DBFS;
+    storage->useSustainAsModulatorOnly = false;
 
     for (int sc = 0; sc < n_scenes; ++sc)
     {
@@ -1956,13 +2446,31 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
             }
         }
 
+        auto *dspv =
+            TINYXML_SAFE_TO_ELEMENT(nonparamconfig->FirstChild("detachSustainPedalFromVoicing"));
+
+        if (dspv)
+        {
+            bool tv;
+
+            if (dspv->QueryBoolAttribute("v", &tv) == TIXML_SUCCESS)
+            {
+                storage->useSustainAsModulatorOnly.store(tv);
+            }
+        }
+
         auto *hcs = TINYXML_SAFE_TO_ELEMENT(nonparamconfig->FirstChild("hardclipmodes"));
 
         if (hcs)
         {
             int tv;
 
-            if (hcs->QueryIntAttribute("global", &tv) == TIXML_SUCCESS)
+            // An unknown mode would match no case when clipping and so disable the clipper
+            auto isValid = [](int m) {
+                return m >= SurgeStorage::HARDCLIP_TO_18DBFS && m <= SurgeStorage::BYPASS_HARDCLIP;
+            };
+
+            if (hcs->QueryIntAttribute("global", &tv) == TIXML_SUCCESS && isValid(tv))
             {
                 storage->hardclipMode = (SurgeStorage::HardClipMode)tv;
             }
@@ -1971,7 +2479,7 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
             {
                 auto an = std::string("sc") + std::to_string(sc);
 
-                if (hcs->QueryIntAttribute(an, &tv) == TIXML_SUCCESS)
+                if (hcs->QueryIntAttribute(an, &tv) == TIXML_SUCCESS && isValid(tv))
                 {
                     storage->sceneHardclipMode[sc] = (SurgeStorage::HardClipMode)tv;
                 }
@@ -2283,11 +2791,126 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
         }
     }
 
+    if (revision <= 25)
+    {
+        for (auto &sc : scene)
+        {
+            for (auto &lfo : sc.lfo)
+            {
+                if (lfo.magnitude.extend_range)
+                {
+                    lfo.magnitude.val.f *= 2.f;
+                    lfo.magnitude.val.f -= 1.f;
+                }
+            }
+        }
+    }
+
+    if (revision <= 26)
+    {
+        for (auto &sc : scene)
+        {
+            for (auto &u : sc.filterunit)
+            {
+                if (u.type.val.i == sst::filters::FilterType::fut_obxd_4pole &&
+                    u.subtype.val.i == sst::filters::FilterSubType::st_obxd4pole_24dB)
+                {
+                    u.subtype.val.i = sst::filters::FilterSubType::st_obxd4pole_broken24dB;
+                }
+                if (u.type.val.i == sst::filters::FilterType::fut_bp12 &&
+                    u.subtype.val.i == sst::filters::FilterSubType::st_Clean)
+                {
+                    u.subtype.val.i = sst::filters::FilterSubType::st_bp12_LegacyClean;
+                }
+                if (u.type.val.i == sst::filters::FilterType::fut_bp12 &&
+                    u.subtype.val.i == sst::filters::FilterSubType::st_Driven)
+                {
+                    u.subtype.val.i = sst::filters::FilterSubType::st_bp12_LegacyDriven;
+                }
+            }
+        }
+    }
+
+    if (revision <= 27)
+    {
+        // Sine Osc adds waveforms
+        for (auto &sc : scene)
+        {
+            for (auto &o : sc.osc)
+            {
+                if (o.type.val.i == ot_sine)
+                {
+                    auto shp = o.p[0].val.i;
+                    if (shp >= 1 && shp <= 7)
+                    {
+                        if (shp % 2 == 1)
+                        {
+                            auto q = (shp - 1) / 2 + 28;
+                            o.p[0].val.i = q;
+                        }
+                    }
+                }
+
+                // adjust tuning by 4.61048 cents
+                // see GitHub issue #8049
+                // TODO: This won't be necessary in XT2.0, so can be removed then!
+                if (o.type.val.i == ot_twist)
+                {
+                    if (o.pitch.absolute)
+                    {
+                        if (o.pitch.extend_range)
+                        {
+                            o.pitch.val.f *= 1.00022222222222222166f;
+                        }
+                        else
+                        {
+                            o.pitch.val.f *= 1.00266666666666666f;
+                        }
+                    }
+                    else
+                    {
+                        if (o.pitch.extend_range)
+                        {
+                            o.pitch.val.f += 0.0038420666666666666f;
+                        }
+                        else
+                        {
+                            o.pitch.val.f += 0.0461048f;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (auto &f : fx)
+        {
+            if (f.type.val.i == fxt_ringmod)
+            {
+                auto sh = f.p[0].val.i;
+                if (sh == 28)
+                {
+                    sh = 33;
+                }
+                if (sh == 1 || sh == 3 || sh == 5 || sh == 7)
+                {
+                    sh = (sh - 1) / 2 + 28;
+                }
+                f.p[0].val.i = sh;
+            }
+        }
+    }
+
     // ensure that filter subtype is a valid value
     for (auto &sc : scene)
     {
         for (int u = 0; u < n_filterunits_per_scene; u++)
         {
+            auto &ft = sc.filterunit[u].type.val.i;
+            if (ft < 0 || ft >= sst::filters::num_filter_types)
+            {
+                ft = sst::filters::fut_none;
+            }
+
             sc.filterunit[u].subtype.val.i =
                 limit_range(sc.filterunit[u].subtype.val.i, 0,
                             max(0, sst::filters::fut_subcount[sc.filterunit[u].type.val.i] - 1));
@@ -2307,9 +2930,9 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
         for (int osc = 0; osc < n_oscs; osc++)
         {
             scene[sc].osc[osc].wavetable_display_name = "";
-            scene[sc].osc[osc].wavetable_formula = "";
-            scene[sc].osc[osc].wavetable_formula_nframes = 10;
-            scene[sc].osc[osc].wavetable_formula_res_base = 5;
+            scene[sc].osc[osc].wavetable_script = "";
+            scene[sc].osc[osc].wavetable_script_nframes = 10;
+            scene[sc].osc[osc].wavetable_script_res_base = 5;
         }
     }
 
@@ -2326,28 +2949,55 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
                 int sos = std::atoi(lkid->Attribute("osc"));
                 int ssc = std::atoi(lkid->Attribute("scene"));
 
+                // These index scene[n_scenes] and osc[n_oscs] and they come
+                // straight out of the file, so a patch naming a scene or
+                // oscillator we don't have would write outside the patch.
+                if (!within_range(0, ssc, n_scenes - 1) || !within_range(0, sos, n_oscs - 1))
+                {
+                    continue;
+                }
+
                 if (lkid->Attribute("wavetable_display_name"))
                 {
                     scene[ssc].osc[sos].wavetable_display_name =
                         lkid->Attribute("wavetable_display_name");
                 }
 
+                if (lkid->Attribute("wavetable_script"))
+                {
+                    int wfi;
+
+                    scene[ssc].osc[sos].wavetable_script =
+                        Surge::Storage::base64_decode(lkid->Attribute("wavetable_script"));
+
+                    if (lkid->QueryIntAttribute("wavetable_script_nframes", &wfi) == TIXML_SUCCESS)
+                    {
+                        scene[ssc].osc[sos].wavetable_script_nframes = wfi;
+                    }
+
+                    if (lkid->QueryIntAttribute("wavetable_script_res_base", &wfi) == TIXML_SUCCESS)
+                    {
+                        scene[ssc].osc[sos].wavetable_script_res_base = wfi;
+                    }
+                }
+
+                // TODO: Deprecated, remove later
                 if (lkid->Attribute("wavetable_formula"))
                 {
                     int wfi;
 
-                    scene[ssc].osc[sos].wavetable_formula =
-                        base64_decode(lkid->Attribute("wavetable_formula"));
+                    scene[ssc].osc[sos].wavetable_script =
+                        Surge::Storage::base64_decode(lkid->Attribute("wavetable_formula"));
 
                     if (lkid->QueryIntAttribute("wavetable_formula_nframes", &wfi) == TIXML_SUCCESS)
                     {
-                        scene[ssc].osc[sos].wavetable_formula_nframes = wfi;
+                        scene[ssc].osc[sos].wavetable_script_nframes = wfi;
                     }
 
                     if (lkid->QueryIntAttribute("wavetable_formula_res_base", &wfi) ==
                         TIXML_SUCCESS)
                     {
-                        scene[ssc].osc[sos].wavetable_formula_res_base = wfi;
+                        scene[ssc].osc[sos].wavetable_script_res_base = wfi;
                     }
                 }
 
@@ -2357,7 +3007,10 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
 
                 if (lkid->QueryIntAttribute("extra_n", &ti) == TIXML_SUCCESS)
                 {
-                    ec->nData = ti;
+                    // extra_n is the bound for the writes below and it comes from
+                    // the file, so it has to be held inside the array it indexes.
+                    ec->nData = limit_range(
+                        ti, 0, (int)OscillatorStorage::ExtraConfigurationData::max_config);
 
                     for (int qq = 0; qq < ec->nData; ++qq)
                     {
@@ -2473,6 +3126,12 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
             mi = v;
         }
 
+        if (!within_range(0, sc, n_scenes - 1) || !within_range(0, mi, n_lfos - 1))
+        {
+            p = TINYXML_SAFE_TO_ELEMENT(p->NextSibling("mseg"));
+            continue;
+        }
+
         auto *ms = &(msegs[sc][mi]);
 
         msegFromXMLElement(ms, p, userPrefRestoreMSEGFromPatch);
@@ -2523,6 +3182,12 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
         if (p->QueryIntAttribute("i", &v) == TIXML_SUCCESS)
         {
             mi = v;
+        }
+
+        if (!within_range(0, sc, n_scenes - 1) || !within_range(0, mi, n_lfos - 1))
+        {
+            p = TINYXML_SAFE_TO_ELEMENT(p->NextSibling("formula"));
+            continue;
         }
 
         auto *fs = &(formulamods[sc][mi]);
@@ -2627,11 +3292,14 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
         {
             int lfo, idx, scene;
 
+            const char *lv = lb->Attribute("v");
+
             if (lb->QueryIntAttribute("lfo", &lfo) == TIXML_SUCCESS &&
                 lb->QueryIntAttribute("idx", &idx) == TIXML_SUCCESS &&
-                lb->QueryIntAttribute("scene", &scene) == TIXML_SUCCESS)
-                strxcpy(LFOBankLabel[scene][lfo][idx], lb->Attribute("v"),
-                        CUSTOM_CONTROLLER_LABEL_SIZE);
+                lb->QueryIntAttribute("scene", &scene) == TIXML_SUCCESS && lv &&
+                within_range(0, scene, n_scenes - 1) && within_range(0, lfo, n_lfos - 1) &&
+                within_range(0, idx, max_lfo_indices - 1))
+                strxcpy(LFOBankLabel[scene][lfo][idx], lv, CUSTOM_CONTROLLER_LABEL_SIZE);
             lb = TINYXML_SAFE_TO_ELEMENT(lb->NextSibling("label"));
         }
     }
@@ -2649,7 +3317,7 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
 
         if (pt && (td = pt->Attribute("v")))
         {
-            auto tc = base64_decode(td);
+            auto tc = Surge::Storage::base64_decode(td);
 
             patchTuning.tuningStoredInPatch = true;
             patchTuning.scaleContents = tc;
@@ -2657,7 +3325,7 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
 
         if (pt && (td = pt->Attribute("m")))
         {
-            auto tc = base64_decode(td);
+            auto tc = Surge::Storage::base64_decode(td);
 
             patchTuning.tuningStoredInPatch = true;
             patchTuning.mappingContents = tc;
@@ -2666,6 +3334,23 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
         if (patchTuning.tuningStoredInPatch && pt && (td = pt->Attribute("mname")))
         {
             patchTuning.mappingName = td;
+        }
+    }
+
+    // Clear all snapshots before potentially restoring from arbitrary_block_storage
+    snapshotsStoredInPatch = false;
+    {
+        std::lock_guard<std::mutex> snapGuard(storage->wtSnapshotMutex);
+        for (int sc = 0; sc < n_scenes; sc++)
+        {
+            for (int osc = 0; osc < n_oscs; osc++)
+            {
+                for (int slot = 0; slot < n_wt_snapshots; slot++)
+                {
+                    scene[sc].osc[osc].wtSnapshots[slot].reset();
+                }
+                scene[sc].osc[osc].wtSnapshotsVersion++;
+            }
         }
     }
 
@@ -2680,7 +3365,9 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
     }
     else
     {
-        if (tos->QueryDoubleAttribute("v", &d) != TIXML_SUCCESS)
+        //  The element is optional even in a revision that is supposed to carry it, so
+        //  a patch that simply omits it must not be dereferenced here.
+        if (!tos || tos->QueryDoubleAttribute("v", &d) != TIXML_SUCCESS)
         {
             d = 120.0;
         }
@@ -2850,6 +3537,71 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
                         }
                     }
 
+                    auto loadCodeEditorState =
+                        [this](TiXmlElement *fss,
+                               DAWExtraStateStorage::EditorState::CodeEditorState &q) {
+                            int i;
+                            bool b;
+                            std::string s;
+
+                            if (fss->QueryIntAttribute("scroll", &i) == TIXML_SUCCESS)
+                            {
+                                q.scroll = i;
+                            }
+
+                            if (fss->QueryIntAttribute("caretPosition", &i) == TIXML_SUCCESS)
+                            {
+                                q.caretPosition = i;
+                            }
+
+                            if (fss->QueryIntAttribute("selectStart", &i) == TIXML_SUCCESS)
+                            {
+                                q.selectStart = i;
+                            }
+
+                            if (fss->QueryIntAttribute("selectEnd", &i) == TIXML_SUCCESS)
+                            {
+                                q.selectEnd = i;
+                            }
+
+                            // popup ( find&replace,goto line etc )
+
+                            if (fss->QueryBoolAttribute("popupOpen", &b) == TIXML_SUCCESS)
+                            {
+                                q.popupOpen = b;
+                            }
+
+                            if (fss->QueryIntAttribute("popupType", &i) == TIXML_SUCCESS)
+                            {
+                                q.popupType = i;
+                            }
+
+                            if (fss->QueryBoolAttribute("popupCaseSensitive", &b) == TIXML_SUCCESS)
+                            {
+                                q.popupCaseSensitive = b;
+                            }
+
+                            if (fss->QueryBoolAttribute("popupWholeWord", &b) == TIXML_SUCCESS)
+                            {
+                                q.popupWholeWord = b;
+                            }
+
+                            if (fss->QueryStringAttribute("popupText1", &s) == TIXML_SUCCESS)
+                            {
+                                q.popupText1 = s;
+                            }
+
+                            if (fss->QueryStringAttribute("popupText2", &s) == TIXML_SUCCESS)
+                            {
+                                q.popupText2 = s;
+                            }
+
+                            if (fss->QueryIntAttribute("popupCurrentResult", &i) == TIXML_SUCCESS)
+                            {
+                                q.popupCurrentResult = i;
+                            }
+                        };
+
                     for (int lf = 0; lf < n_lfos; ++lf)
                     {
                         std::string fsns =
@@ -2859,20 +3611,79 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
                         if (fss)
                         {
                             auto q = &(dawExtraState.editor.formulaEditState[sc][lf]);
-                            int vv;
+
+                            int i;
+                            bool b;
+                            std::string s;
 
                             q->codeOrPrelude = 0;
                             q->debuggerOpen = false;
 
-                            if (fss->QueryIntAttribute("codeOrPrelude", &vv) == TIXML_SUCCESS)
+                            // debugger
+
+                            if (fss->QueryIntAttribute("codeOrPrelude", &i) == TIXML_SUCCESS)
                             {
-                                q->codeOrPrelude = vv;
+                                q->codeOrPrelude = i;
                             }
 
-                            if (fss->QueryIntAttribute("debuggerOpen", &vv) == TIXML_SUCCESS)
+                            if (fss->QueryIntAttribute("debuggerOpen", &i) == TIXML_SUCCESS)
                             {
-                                q->debuggerOpen = vv;
+                                q->debuggerOpen = i;
                             }
+
+                            if (fss->QueryBoolAttribute("debuggerBuiltInVariablesOpen", &b) ==
+                                TIXML_SUCCESS)
+                            {
+                                q->debuggerBuiltInVariablesOpen = b;
+                            }
+
+                            if (fss->QueryBoolAttribute("debuggerUserVariablesOpen", &b) ==
+                                TIXML_SUCCESS)
+                            {
+                                q->debuggerUserVariablesOpen = b;
+                            }
+
+                            if (fss->QueryStringAttribute("debuggerFilterText", &s) ==
+                                TIXML_SUCCESS)
+                            {
+                                q->debuggerFilterText = s;
+                            }
+
+                            if (fss->QueryIntAttribute("debuggerGroupState", &i) == TIXML_SUCCESS)
+                            {
+                                for (int c = 0; c < 8; c++)
+                                {
+                                    q->debuggerGroupState[c] = (i & (1 << c)) > 0;
+                                }
+                            }
+
+                            // code editor
+
+                            loadCodeEditorState(fss, q->codeEditor);
+                        }
+                    }
+
+                    for (int osc = 0; osc < n_oscs; osc++)
+                    {
+                        std::string wsns =
+                            "wtse_state_" + std::to_string(sc) + "_" + std::to_string(osc);
+                        auto wss = TINYXML_SAFE_TO_ELEMENT(p->FirstChild(wsns));
+
+                        if (wss)
+                        {
+                            auto q = &(dawExtraState.editor.wavetableScriptEditState[sc][osc]);
+                            int i;
+                            bool b;
+                            std::string s;
+
+                            q->codeOrPrelude = 0;
+
+                            if (wss->QueryIntAttribute("codeOrPrelude", &i) == TIXML_SUCCESS)
+                            {
+                                q->codeOrPrelude = i;
+                            }
+
+                            loadCodeEditorState(wss, q->codeEditor);
                         }
                     }
                 } // end of scene loop
@@ -2937,11 +3748,14 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
                         node->QueryIntAttribute("mode", &oos->mode);
                         node->QueryFloatAttribute("trigger_speed", &oos->trigger_speed);
                         node->QueryFloatAttribute("trigger_level", &oos->trigger_level);
+                        node->QueryFloatAttribute("trigger_limit", &oos->trigger_limit);
                         node->QueryFloatAttribute("time_window", &oos->time_window);
                         node->QueryFloatAttribute("amp_window", &oos->amp_window);
                         node->QueryIntAttribute("trigger_type", &oos->trigger_type);
                         node->QueryBoolAttribute("dc_kill", &oos->dc_kill);
                         node->QueryBoolAttribute("sync_draw", &oos->sync_draw);
+                        node->QueryIntAttribute("keytrack_source", &oos->keytrack_source);
+                        node->QueryFloatAttribute("keytrack_cycles", &oos->keytrack_cycles);
 
                         node->QueryFloatAttribute("noise_floor", &oos->noise_floor);
                         node->QueryFloatAttribute("max_db", &oos->max_db);
@@ -2957,12 +3771,27 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
                 dawExtraState.mpeEnabled = ival;
             }
 
+            p = TINYXML_SAFE_TO_ELEMENT(de->FirstChild("mpeTimbreIsUnipolar"));
+
+            if (p && p->QueryIntAttribute("v", &ival) == TIXML_SUCCESS)
+            {
+                dawExtraState.mpeTimbreIsUnipolar = ival;
+            }
+
             p = TINYXML_SAFE_TO_ELEMENT(de->FirstChild("oscPortIn"));
 
             if (p && p->QueryIntAttribute("v", &ival) == TIXML_SUCCESS)
             {
                 dawExtraState.oscPortIn = ival;
                 storage->oscPortIn = ival;
+            }
+
+            p = TINYXML_SAFE_TO_ELEMENT(de->FirstChild("oscPortInLastBound"));
+
+            if (p && p->QueryIntAttribute("v", &ival) == TIXML_SUCCESS)
+            {
+                dawExtraState.oscPortInLastBound = ival;
+                storage->oscPortInLastBound = ival;
             }
 
             p = TINYXML_SAFE_TO_ELEMENT(de->FirstChild("oscPortOut"));
@@ -3008,7 +3837,7 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
             p = TINYXML_SAFE_TO_ELEMENT(de->FirstChild("lastLoadedPath"));
             if (p && p->Attribute("v"))
             {
-                dawExtraState.lastLoadedPatch = fs::path{p->Attribute("v")};
+                dawExtraState.lastLoadedPatch = string_to_path(p->Attribute("v"));
             }
 
             p = TINYXML_SAFE_TO_ELEMENT(de->FirstChild("disconnectFromOddSoundMTS"));
@@ -3056,18 +3885,21 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
             }
 
             auto mts_main = TINYXML_SAFE_TO_ELEMENT(de->FirstChild("oddsound_mts_active_as_main"));
+            dawExtraState.oddsoundMTSActiveAsMain = false;
+
             if (mts_main)
             {
                 int tv;
 
                 if (mts_main->QueryIntAttribute("v", &tv) == TIXML_SUCCESS)
                 {
-                    if (tv)
-                    {
-#ifndef SURGE_SKIP_ODDSOUND_MTS
-                        storage->connect_as_oddsound_main();
-#endif
-                    }
+                    /*
+                     * Stage this like every other bit of DAW extra state rather than
+                     * connecting here. The scale and mapping are still being read at this
+                     * point, so registering as a source now would broadcast 12-TET to the
+                     * whole session and only correct itself once the tuning lands.
+                     */
+                    dawExtraState.oddsoundMTSActiveAsMain = (tv != 0);
                 }
             }
 
@@ -3091,7 +3923,7 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
 
                 if (p && (td = p->Attribute("v")))
                 {
-                    auto tc = base64_decode(td);
+                    auto tc = Surge::Storage::base64_decode(td);
 
                     dawExtraState.scaleContents = tc;
                 }
@@ -3110,7 +3942,7 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
 
                 if (p && (td = p->Attribute("v")))
                 {
-                    auto tc = base64_decode(td);
+                    auto tc = Surge::Storage::base64_decode(td);
 
                     dawExtraState.mappingContents = tc;
                 }
@@ -3132,6 +3964,13 @@ void SurgePatch::load_xml(const void *data, int datasize, bool is_preset)
             if (p && p->QueryIntAttribute("v", &ival) == TIXML_SUCCESS)
             {
                 dawExtraState.mapChannelToOctave = (ival != 0);
+            }
+
+            p = TINYXML_SAFE_TO_ELEMENT(de->FirstChild("transposeByTuningPeriod"));
+
+            if (p && p->QueryIntAttribute("v", &ival) == TIXML_SUCCESS)
+            {
+                dawExtraState.transposeByTuningPeriod = (ival != 0);
             }
 
             p = TINYXML_SAFE_TO_ELEMENT(de->FirstChild("midictrl_map"));
@@ -3305,6 +4144,10 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
     meta.InsertEndChild(tagsX);
     patch.InsertEndChild(meta);
 
+    TiXmlElement serialization("serialization");
+    serialization.SetAttribute("absSize", claimedArbitraryBlockStorageSize);
+    patch.InsertEndChild(serialization);
+
     TiXmlElement parameters("parameters");
 
     for (int i = 0; i < n; i++)
@@ -3337,8 +4180,8 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
                     {
                         if (r->at(b).destination_id == p_id)
                         {
-                            // if you add something here make sure to replicated it in the global
-                            // below
+                            // if you add something here make sure to replicated it in the
+                            // global below
                             TiXmlElement mr("modrouting");
                             mr.SetAttribute("source", r->at(b).source_id);
                             mr.SetAttribute("depth", float_to_clocalestr(r->at(b).depth));
@@ -3453,6 +4296,11 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
     }
     nonparamconfig.InsertEndChild(tam);
 
+    TiXmlElement dspv("detachSustainPedalFromVoicing");
+    dspv.SetAttribute("v", (int)(storage->useSustainAsModulatorOnly));
+
+    nonparamconfig.InsertEndChild(dspv);
+
     patch.InsertEndChild(nonparamconfig);
 
     TiXmlElement eod("extraoscdata");
@@ -3471,15 +4319,16 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
             {
                 on.SetAttribute("wavetable_display_name", scene[sc].osc[os].wavetable_display_name);
 
-                auto wtfo = scene[sc].osc[os].wavetable_formula;
+                auto wtfo = scene[sc].osc[os].wavetable_script;
                 auto wtfol = wtfo.length();
 
-                on.SetAttribute("wavetable_formula",
-                                base64_encode((unsigned const char *)wtfo.c_str(), wtfol));
-                on.SetAttribute("wavetable_formula_nframes",
-                                scene[sc].osc[os].wavetable_formula_nframes);
-                on.SetAttribute("wavetable_formula_res_base",
-                                scene[sc].osc[os].wavetable_formula_res_base);
+                on.SetAttribute(
+                    "wavetable_script",
+                    Surge::Storage::base64_encode((unsigned const char *)wtfo.c_str(), wtfol));
+                on.SetAttribute("wavetable_script_nframes",
+                                scene[sc].osc[os].wavetable_script_nframes);
+                on.SetAttribute("wavetable_script_res_base",
+                                scene[sc].osc[os].wavetable_script_res_base);
             }
 
             auto ec = &(scene[sc].osc[os].extraConfig);
@@ -3636,13 +4485,14 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
     if (patchTuning.tuningStoredInPatch)
     {
         TiXmlElement pt("patchTuning");
-        pt.SetAttribute("v", base64_encode((unsigned const char *)patchTuning.scaleContents.c_str(),
-                                           patchTuning.scaleContents.size()));
+        pt.SetAttribute("v", Surge::Storage::base64_encode(
+                                 (unsigned const char *)patchTuning.scaleContents.c_str(),
+                                 patchTuning.scaleContents.size()));
         if (patchTuning.mappingContents.size() > 0)
         {
-            pt.SetAttribute(
-                "m", base64_encode((unsigned const char *)patchTuning.mappingContents.c_str(),
-                                   patchTuning.mappingContents.size()));
+            pt.SetAttribute("m", Surge::Storage::base64_encode(
+                                     (unsigned const char *)patchTuning.mappingContents.c_str(),
+                                     patchTuning.mappingContents.size()));
             pt.SetAttribute("mname", patchTuning.mappingName);
         }
 
@@ -3680,6 +4530,24 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
         }
         eds.InsertEndChild(over);
 
+        auto saveCodeEditorState = [this](TiXmlElement *fss,
+                                          DAWExtraStateStorage::EditorState::CodeEditorState &q) {
+            // document editor
+            fss->SetAttribute("scroll", q.scroll);
+            fss->SetAttribute("caretPosition", q.caretPosition);
+            fss->SetAttribute("selectStart", q.selectStart);
+            fss->SetAttribute("selectEnd", q.selectEnd);
+
+            // popup
+            fss->SetAttribute("popupOpen", q.popupOpen);
+            fss->SetAttribute("popupType", q.popupType);
+            fss->SetAttribute("popupCaseSensitive", q.popupCaseSensitive);
+            fss->SetAttribute("popupWholeWord", q.popupWholeWord);
+            fss->SetAttribute("popupText1", q.popupText1);
+            fss->SetAttribute("popupText2", q.popupText2);
+            fss->SetAttribute("popupCurrentResult", q.popupCurrentResult);
+        };
+
         for (int sc = 0; sc < n_scenes; sc++)
         {
             std::string con = "current_osc_" + std::to_string(sc);
@@ -3712,10 +4580,38 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
                 std::string fsns = "formula_state_" + std::to_string(sc) + "_" + std::to_string(lf);
                 TiXmlElement fss(fsns);
 
+                // debugger
                 fss.SetAttribute("codeOrPrelude", q->codeOrPrelude);
                 fss.SetAttribute("debuggerOpen", q->debuggerOpen);
+                fss.SetAttribute("debuggerBuiltInVariablesOpen", q->debuggerBuiltInVariablesOpen);
+                fss.SetAttribute("debuggerUserVariablesOpen", q->debuggerUserVariablesOpen);
+
+                int groupStates = 0;
+                for (int i = 0; i < 8; i++)
+                {
+                    groupStates += ((q->debuggerGroupState[i] ? 1 : 0) << i);
+                }
+
+                fss.SetAttribute("debuggerGroupState", groupStates);
+
+                // code editor state
+                saveCodeEditorState(&fss, q->codeEditor);
 
                 eds.InsertEndChild(fss);
+            }
+
+            for (int os = 0; os < n_oscs; ++os)
+            {
+                auto q = &(dawExtraState.editor.wavetableScriptEditState[sc][os]);
+                std::string wsns = "wtse_state_" + std::to_string(sc) + "_" + std::to_string(os);
+                TiXmlElement wss(wsns);
+
+                wss.SetAttribute("codeOrPrelude", q->codeOrPrelude);
+
+                // code editor state
+                saveCodeEditorState(&wss, q->codeEditor);
+
+                eds.InsertEndChild(wss);
             }
 
             TiXmlElement modEd("modulation_editor");
@@ -3748,6 +4644,10 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
                            dawExtraState.editor.oscilloscopeOverlayState.trigger_type);
         scope.SetAttribute("dc_kill", dawExtraState.editor.oscilloscopeOverlayState.dc_kill);
         scope.SetAttribute("sync_draw", dawExtraState.editor.oscilloscopeOverlayState.sync_draw);
+        scope.SetAttribute("keytrack_source",
+                           dawExtraState.editor.oscilloscopeOverlayState.keytrack_source);
+        scope.SetDoubleAttribute("keytrack_cycles",
+                                 dawExtraState.editor.oscilloscopeOverlayState.keytrack_cycles);
         scope.SetDoubleAttribute("noise_floor",
                                  dawExtraState.editor.oscilloscopeOverlayState.noise_floor);
         scope.SetDoubleAttribute("max_db", dawExtraState.editor.oscilloscopeOverlayState.max_db);
@@ -3761,9 +4661,17 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
         mpe.SetAttribute("v", dawExtraState.mpeEnabled ? 1 : 0);
         dawExtraXML.InsertEndChild(mpe);
 
+        TiXmlElement mpeTimbreUni("mpeTimbreIsUnipolar");
+        mpeTimbreUni.SetAttribute("v", dawExtraState.mpeTimbreIsUnipolar ? 1 : 0);
+        dawExtraXML.InsertEndChild(mpeTimbreUni);
+
         TiXmlElement oscPortIn("oscPortIn");
         oscPortIn.SetAttribute("v", dawExtraState.oscPortIn);
         dawExtraXML.InsertEndChild(oscPortIn);
+
+        TiXmlElement oscPortInLastBound("oscPortInLastBound");
+        oscPortInLastBound.SetAttribute("v", dawExtraState.oscPortInLastBound);
+        dawExtraXML.InsertEndChild(oscPortInLastBound);
 
         TiXmlElement oscPortOut("oscPortOut");
         oscPortOut.SetAttribute("v", dawExtraState.oscPortOut);
@@ -3815,7 +4723,7 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
 
         // Revision 21 adds MTS as main
         TiXmlElement oam("oddsound_mts_active_as_main");
-        oam.SetAttribute("v", (int)(storage->oddsound_mts_active_as_main));
+        oam.SetAttribute("v", dawExtraState.oddsoundMTSActiveAsMain ? 1 : 0);
         dawExtraXML.InsertEndChild(oam);
 
         /*
@@ -3824,9 +4732,9 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
         ** so just protect ourselves with a base 64 encoding.
         */
         TiXmlElement tnc("tuningContents");
-        tnc.SetAttribute("v",
-                         base64_encode((unsigned const char *)dawExtraState.scaleContents.c_str(),
-                                       dawExtraState.scaleContents.size()));
+        tnc.SetAttribute("v", Surge::Storage::base64_encode(
+                                  (unsigned const char *)dawExtraState.scaleContents.c_str(),
+                                  dawExtraState.scaleContents.size()));
         dawExtraXML.InsertEndChild(tnc);
 
         TiXmlElement hmp("hasMapping");
@@ -3839,9 +4747,9 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
         ** so just protect ourselves with a base 64 encoding.
         */
         TiXmlElement mpc("mappingContents");
-        mpc.SetAttribute("v",
-                         base64_encode((unsigned const char *)dawExtraState.mappingContents.c_str(),
-                                       dawExtraState.mappingContents.size()));
+        mpc.SetAttribute("v", Surge::Storage::base64_encode(
+                                  (unsigned const char *)dawExtraState.mappingContents.c_str(),
+                                  dawExtraState.mappingContents.size()));
         dawExtraXML.InsertEndChild(mpc);
 
         TiXmlElement mpn("mappingName");
@@ -3852,6 +4760,10 @@ unsigned int SurgePatch::save_xml(void **data) // allocates mem, must be freed b
         TiXmlElement mcto("mapChannelToOctave");
         mcto.SetAttribute("v", (int)(storage->mapChannelToOctave));
         dawExtraXML.InsertEndChild(mcto);
+
+        TiXmlElement tbtp("transposeByTuningPeriod");
+        tbtp.SetAttribute("v", (int)(bool)(storage->transposeByTuningPeriod));
+        dawExtraXML.InsertEndChild(tbtp);
 
         /*
         ** Add the MIDI learned controls
@@ -3916,8 +4828,12 @@ void SurgePatch::msegToXMLElement(MSEGStorage *ms, TiXmlElement &p) const
     p.SetAttribute("endpointMode", ms->endpointMode);
     p.SetAttribute("editMode", ms->editMode);
     p.SetAttribute("loopMode", ms->loopMode);
-    p.SetAttribute("loopStart", ms->loop_start);
-    p.SetAttribute("loopEnd", ms->loop_end);
+
+    // Endpoint-based markers. loop_end == -1 legitimately means "point 0" now,
+    // which collides with the legacy loopStart/loopEnd "-1 == unset" sentinel,
+    // so write under new names and stop writing the ambiguous legacy attributes.
+    p.SetAttribute("loopStartPoint", ms->loop_start);
+    p.SetAttribute("loopEndPoint", ms->loop_end);
 
     p.SetDoubleAttribute("hSnapDefault", ms->hSnapDefault);
     p.SetDoubleAttribute("vSnapDefault", ms->vSnapDefault);
@@ -3953,28 +4869,40 @@ void SurgePatch::msegFromXMLElement(MSEGStorage *ms, TiXmlElement *p, bool resto
     ms->n_activeSegments = 0;
     if (p->QueryIntAttribute("activeSegments", &v) == TIXML_SUCCESS)
         ms->n_activeSegments = v;
-    if (p->QueryIntAttribute("endpointMode", &v) == TIXML_SUCCESS)
+    if (p->QueryIntAttribute("endpointMode", &v) == TIXML_SUCCESS &&
+        within_range(MSEGStorage::LOCKED, v, MSEGStorage::FREE))
         ms->endpointMode = (MSEGStorage::EndpointMode)v;
     else
         ms->endpointMode = MSEGStorage::EndpointMode::FREE;
-    if (p->QueryIntAttribute("editMode", &v) == TIXML_SUCCESS)
+    if (p->QueryIntAttribute("editMode", &v) == TIXML_SUCCESS &&
+        within_range(MSEGStorage::ENVELOPE, v, MSEGStorage::LFO))
         ms->editMode = (MSEGStorage::EditMode)v;
     else
         ms->editMode = MSEGStorage::ENVELOPE;
 
-    if (p->QueryIntAttribute("loopMode", &v) == TIXML_SUCCESS)
+    if (p->QueryIntAttribute("loopMode", &v) == TIXML_SUCCESS &&
+        within_range(MSEGStorage::ONESHOT, v, MSEGStorage::GATED_LOOP))
         ms->loopMode = (MSEGStorage::LoopMode)v;
     else
         ms->loopMode = MSEGStorage::LoopMode::LOOP;
-    if (p->QueryIntAttribute("loopStart", &v) == TIXML_SUCCESS)
-        ms->loop_start = v;
-    else
-        ms->loop_start = -1;
 
-    if (p->QueryIntAttribute("loopEnd", &v) == TIXML_SUCCESS)
-        ms->loop_end = v;
+    // Prefer the new endpoint-based markers; fall back to legacy segment-based
+    // loopStart/loopEnd, translating the old "-1 == unset" into kLoopPointUnset.
+    // Legacy 0..n-1 values keep the same meaning. Works for both patches and the
+    // revision-less MSEG .modpreset files, since it keys on attribute name.
+    if (p->QueryIntAttribute("loopStartPoint", &v) == TIXML_SUCCESS)
+        ms->loop_start = v;
+    else if (p->QueryIntAttribute("loopStart", &v) == TIXML_SUCCESS)
+        ms->loop_start = (v < 0) ? MSEGStorage::kLoopPointUnset : v;
     else
-        ms->loop_end = -1;
+        ms->loop_start = MSEGStorage::kLoopPointUnset;
+
+    if (p->QueryIntAttribute("loopEndPoint", &v) == TIXML_SUCCESS)
+        ms->loop_end = v;
+    else if (p->QueryIntAttribute("loopEnd", &v) == TIXML_SUCCESS)
+        ms->loop_end = (v < 0) ? MSEGStorage::kLoopPointUnset : v;
+    else
+        ms->loop_end = MSEGStorage::kLoopPointUnset;
 
     double dv;
     if (p->QueryDoubleAttribute("hSnapDefault", &dv) == TIXML_SUCCESS)
@@ -4011,11 +4939,11 @@ void SurgePatch::msegFromXMLElement(MSEGStorage *ms, TiXmlElement *p, bool resto
         ms->axisWidth = -1;
 
     auto segs = TINYXML_SAFE_TO_ELEMENT(p->FirstChild("segments"));
+    int idx = 0;
     if (segs)
     {
         auto seg = TINYXML_SAFE_TO_ELEMENT(segs->FirstChild("segment"));
-        int idx = 0;
-        while (seg)
+        while (seg && idx < max_msegs)
         {
             double d;
 #define MSGF(x)                                                                                    \
@@ -4027,8 +4955,9 @@ void SurgePatch::msegFromXMLElement(MSEGStorage *ms, TiXmlElement *p, bool resto
             MSGF(cpv);
             MSGF(nv1);
 
-            int t = 0;
-            if (seg->QueryIntAttribute("type", &v) == TIXML_SUCCESS)
+            int t = MSEGStorage::segment::LINEAR;
+            if (seg->QueryIntAttribute("type", &v) == TIXML_SUCCESS &&
+                within_range(MSEGStorage::segment::LINEAR, v, MSEGStorage::segment::RATCHET_8))
                 t = v;
             ms->segments[idx].type = (MSEGStorage::segment::Type)t;
 
@@ -4061,6 +4990,13 @@ void SurgePatch::msegFromXMLElement(MSEGStorage *ms, TiXmlElement *p, bool resto
             std::cout << "BAD RESTORE " << _D(idx) << _D(ms->n_activeSegments) << std::endl;
         }
     }
+
+    // the count can only cover segments we actually read
+    if (ms->n_activeSegments < 0 || ms->n_activeSegments > idx)
+    {
+        ms->n_activeSegments = idx;
+    }
+
     // Rebuild cache
     Surge::MSEG::rebuildCache(ms);
 }
@@ -4105,10 +5041,11 @@ void SurgePatch::stepSeqFromXmlElement(StepSequencerStorage *ss, TiXmlElement *p
     int j;
     if (p->QueryDoubleAttribute("shuffle", &d) == TIXML_SUCCESS)
         ss->shuffle = (float)d;
+    // the editor and the loop length arithmetic assume these index a step
     if (p->QueryIntAttribute("loop_start", &j) == TIXML_SUCCESS)
-        ss->loop_start = j;
+        ss->loop_start = std::clamp(j, 0, n_stepseqsteps - 1);
     if (p->QueryIntAttribute("loop_end", &j) == TIXML_SUCCESS)
-        ss->loop_end = j;
+        ss->loop_end = std::clamp(j, 0, n_stepseqsteps - 1);
     if (p->QueryIntAttribute("trigmask", &j) == TIXML_SUCCESS)
         ss->trigmask = j;
 
@@ -4137,24 +5074,27 @@ void SurgePatch::stepSeqFromXmlElement(StepSequencerStorage *ss, TiXmlElement *p
     {
         std::string txt = fmt::format("s{:d}", s);
 
-        if (p->QueryDoubleAttribute(txt, &d) == TIXML_SUCCESS)
-            ss->steps[s] = (float)d;
-        else
-            ss->steps[s] = 0.f;
+        ss->steps[s] = 0.f;
+        // clamped as a double, since one past float's range doesn't convert
+        if (p->QueryDoubleAttribute(txt, &d) == TIXML_SUCCESS && std::isfinite(d))
+            ss->steps[s] = (float)std::clamp(d, -1.0, 1.0);
     }
 }
 
 void SurgePatch::formulaToXMLElement(FormulaModulatorStorage *fs, TiXmlElement &parent) const
 {
-    parent.SetAttribute("formula", base64_encode((unsigned const char *)fs->formulaString.c_str(),
+    parent.SetAttribute(
+        "formula", Surge::Storage::base64_encode((unsigned const char *)fs->formulaString.c_str(),
                                                  fs->formulaString.length()));
     parent.SetAttribute("interpreter", (int)fs->interpreter);
 }
 
 void SurgePatch::formulaFromXMLElement(FormulaModulatorStorage *fs, TiXmlElement *parent) const
 {
-    auto fb64 = parent->Attribute("formula");
-    fs->setFormula(base64_decode(fb64));
+    if (auto fb64 = parent->Attribute("formula"))
+    {
+        fs->setFormula(Surge::Storage::base64_decode(fb64));
+    }
 
     int interp;
     fs->interpreter = FormulaModulatorStorage::LUA;
@@ -4162,4 +5102,43 @@ void SurgePatch::formulaFromXMLElement(FormulaModulatorStorage *fs, TiXmlElement
     {
         fs->interpreter = (FormulaModulatorStorage::Interpreter)(interp);
     }
+}
+
+void SurgePatch::captureWavetableSnapshot(int scene, int srcOsc, int dstOsc, int slot)
+{
+    assert(slot >= 0 && slot < n_wt_snapshots);
+    auto &snap = this->scene[scene].osc[dstOsc].wtSnapshots[slot];
+    auto &src = this->scene[scene].osc[srcOsc].wt;
+
+    if (!src.everBuilt || src.n_tables == 0 || src.size == 0)
+    {
+        return;
+    }
+
+    storage->waveTableDataMutex.lock();
+
+    {
+        // Nested lock, waveTableDataMutex OUTER / wtSnapshotMutex INNER - the one site that must
+        // nest the two. Copy reads the live wt (guarded by waveTableDataMutex) and writes the
+        // snapshot (guarded by wtSnapshotMutex) as a single op, so the regions can't be separated.
+        std::lock_guard<std::mutex> snapGuard(storage->wtSnapshotMutex);
+        if (!snap)
+        {
+            snap = std::make_unique<Wavetable>();
+        }
+        snap->Copy(&src);
+        this->scene[scene].osc[dstOsc].wtSnapshotsVersion++;
+    }
+
+    storage->waveTableDataMutex.unlock();
+}
+
+bool SurgePatch::hasAnySnapshots() const
+{
+    for (int sc = 0; sc < n_scenes; sc++)
+        for (int osc = 0; osc < n_oscs; osc++)
+            for (int slot = 0; slot < n_wt_snapshots; slot++)
+                if (scene[sc].osc[osc].wtSnapshots[slot])
+                    return true;
+    return false;
 }

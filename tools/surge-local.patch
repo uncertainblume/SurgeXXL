@@ -1,0 +1,208 @@
+diff --git a/third_party/surge/libs/luajitlib/CMakeLists.txt b/third_party/surge/libs/luajitlib/CMakeLists.txt
+index a69125d..64a5be0 100644
+--- a/third_party/surge/libs/luajitlib/CMakeLists.txt
++++ b/third_party/surge/libs/luajitlib/CMakeLists.txt
+@@ -59,9 +59,21 @@ if(NOT EXISTS "${LUAJIT_LIBRARY}")
+       OUTPUT_VARIABLE LUAJIT_OUTPUT
+       ERROR_VARIABLE LUAJIT_ERROR)
+   elseif(UNIX)
+-    message(STATUS "Running ./build-linux-luajit.sh \"${LUAJIT_BUILD_DIR}\" in ${CMAKE_CURRENT_LIST_DIR}")
++    # SurgeXXL: LuaJIT's own Makefile builds for another processor when it is told the two compilers (its build tools
++    # run here and must have the target's pointer size: LUAJIT_HOSTCC from the toolchain file), and without the JIT
++    # (LUAJIT_DISABLE_JIT: formula modulators run in the interpreter, no JIT code pages inside MPC).
++    set(LUAJIT_MAKE_ARGS)
++    if(LUAJIT_DISABLE_JIT)
++      list(APPEND LUAJIT_MAKE_ARGS "XCFLAGS=-DLUAJIT_DISABLE_JIT")
++    endif()
++    if(CMAKE_CROSSCOMPILING)
++      list(APPEND LUAJIT_MAKE_ARGS "HOST_CC=${LUAJIT_HOSTCC}" "HOST_SYS=Linux" "TARGET_SYS=${CMAKE_SYSTEM_NAME}"
++        "CROSS=" "STATIC_CC=${CMAKE_C_COMPILER}" "DYNAMIC_CC=${CMAKE_C_COMPILER} -fPIC" "TARGET_LD=${CMAKE_C_COMPILER}"
++        "TARGET_AR=${CMAKE_AR} rcus" "TARGET_STRIP=true" "TARGET_CFLAGS=${CMAKE_C_FLAGS}")
++    endif()
++    message(STATUS "Running ./build-linux-luajit.sh \"${LUAJIT_BUILD_DIR}\" ${LUAJIT_MAKE_ARGS} in ${CMAKE_CURRENT_LIST_DIR}")
+     execute_process(WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
+-      COMMAND ./build-linux-luajit.sh "${LUAJIT_BUILD_DIR}"
++      COMMAND bash ./build-linux-luajit.sh "${LUAJIT_BUILD_DIR}" ${LUAJIT_MAKE_ARGS}
+       RESULT_VARIABLE LUAJIT_RESULT
+       OUTPUT_VARIABLE LUAJIT_OUTPUT
+       ERROR_VARIABLE LUAJIT_ERROR)
+diff --git a/third_party/surge/libs/luajitlib/build-linux-luajit.sh b/third_party/surge/libs/luajitlib/build-linux-luajit.sh
+index c277213..5831a3f 100755
+--- a/third_party/surge/libs/luajitlib/build-linux-luajit.sh
++++ b/third_party/surge/libs/luajitlib/build-linux-luajit.sh
+@@ -8,6 +8,7 @@ if [[ -z "${BD}" ]] ; then
+     exit 1
+ fi
+ echo "Building in \"${BD}\""
++shift # SurgeXXL: what is left goes to make (the compilers of a cross build, the JIT switched off)
+ 
+ SD="${BD}/src"
+ OD="${BD}/bin"
+@@ -23,7 +24,8 @@ mkdir "${HD}" || error=1
+ cp -r LuaJIT "${SD}" || error=1
+ cd "${SD}/LuaJIT/src" || error=1
+ 
+-make amalg "BUILDMODE=static" CFLAGS+=" -fPIC -fvisibility=hidden" || error=1
++# SurgeXXL: the library only, not the luajit program (which a cross build need not link)
++make libluajit.a "LJCORE_O=ljamalg.o" "BUILDMODE=static" CFLAGS+=" -fPIC -fvisibility=hidden" "$@" || error=1
+ 
+ cp lib*a "${OD}" || error=1
+ echo "${OD}"
+diff --git a/third_party/surge/src/common/CMakeLists.txt b/third_party/surge/src/common/CMakeLists.txt
+index ccd6fd3..6c1a1b1 100644
+--- a/third_party/surge/src/common/CMakeLists.txt
++++ b/third_party/surge/src/common/CMakeLists.txt
+@@ -137,8 +137,6 @@ add_library(${PROJECT_NAME}
+   dsp/effects/CombulatorEffect.h
+   dsp/effects/ConditionerEffect.cpp
+   dsp/effects/ConditionerEffect.h
+-  dsp/effects/ConvolutionEffect.cpp
+-  dsp/effects/ConvolutionEffect.h
+   dsp/effects/DelayEffect.cpp
+   dsp/effects/DelayEffect.h
+   dsp/effects/DistortionEffect.cpp
+@@ -184,8 +182,6 @@ add_library(${PROJECT_NAME}
+   dsp/effects/chowdsp/ExciterEffect.h
+   dsp/effects/chowdsp/NeuronEffect.cpp
+   dsp/effects/chowdsp/NeuronEffect.h
+-  dsp/effects/chowdsp/SpringReverbEffect.cpp
+-  dsp/effects/chowdsp/SpringReverbEffect.h
+   dsp/effects/chowdsp/TapeEffect.cpp
+   dsp/effects/chowdsp/TapeEffect.h
+   dsp/effects/chowdsp/bbd_utils/BBDCompander.h
+@@ -208,10 +204,6 @@ add_library(${PROJECT_NAME}
+   dsp/effects/chowdsp/shared/omega.h
+   dsp/effects/chowdsp/shared/wdf.h
+   dsp/effects/chowdsp/shared/wdf_sse.h
+-  dsp/effects/chowdsp/spring_reverb/ReflectionNetwork.h
+-  dsp/effects/chowdsp/spring_reverb/SchroederAllpass.h
+-  dsp/effects/chowdsp/spring_reverb/SpringReverbProc.cpp
+-  dsp/effects/chowdsp/spring_reverb/SpringReverbProc.h
+   dsp/effects/chowdsp/tape/ChewDropout.h
+   dsp/effects/chowdsp/tape/ChewProcessor.cpp
+   dsp/effects/chowdsp/tape/ChewProcessor.h
+@@ -351,9 +343,9 @@ endif()
+ 
+ target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_BINARY_DIR}/geninclude/version.cpp)
+ 
+-# r8brain isn't cmaked but it's just one file
+-target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/libs/r8brain-free-src/r8bbase.cpp)
+-target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/libs/r8brain-free-src)
++# r8brain isn't cmaked but it's just one file (SurgeXXL: found from Surge's own folder, not the top project's)
++target_sources(${PROJECT_NAME} PRIVATE ${SURGE_SOURCE_DIR}/libs/r8brain-free-src/r8bbase.cpp)
++target_include_directories(${PROJECT_NAME} PRIVATE ${SURGE_SOURCE_DIR}/libs/r8brain-free-src)
+ 
+ add_library(surge::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
+ target_link_libraries(${PROJECT_NAME}
+diff --git a/third_party/surge/src/common/SurgeStorage.cpp b/third_party/surge/src/common/SurgeStorage.cpp
+index 37bf4b8..99a7d6e 100644
+--- a/third_party/surge/src/common/SurgeStorage.cpp
++++ b/third_party/surge/src/common/SurgeStorage.cpp
+@@ -209,13 +209,24 @@ SurgeStorage::SurgeStorage(const SurgeStorage::SurgeStorageConfig &config) : oth
+     std::string sxtlower = "surge-xt";
+ 
+     // Set up the local app data path for storing app-level config
+-    localAppDataPath = orNoHomeFolder(
+-        [] {
+-            return sst::plugininfra::paths::bestLibrarySharedVendorFolderPathFor("Surge Synth Team",
+-                                                                                 "Surge XT", true);
+-        },
+-        "Local App Data");
+-    userDataPath = getOverridenUserPath();
++    // SurgeXXL: the user folder (patches, wavetables, settings) is the plugin's own, set by the plugin before it makes a
++    // synth. Surge's own lookups (~/Documents/Surge XT, ~/.local/share) are not even tried then: they need $HOME, and
++    // MPC's service on a Force runs with no HOME at all, where Surge would keep user data in a temporary folder.
++    if (!surgeXXLUserDataPath().empty())
++    {
++        localAppDataPath = fs::path{surgeXXLUserDataPath()};
++        userDataPath = fs::path{surgeXXLUserDataPath()};
++    }
++    else
++    {
++        localAppDataPath = orNoHomeFolder(
++            [] {
++                return sst::plugininfra::paths::bestLibrarySharedVendorFolderPathFor(
++                    "Surge Synth Team", "Surge XT", true);
++            },
++            "Local App Data");
++        userDataPath = getOverridenUserPath();
++    }
+ 
+     bool isFactoryPortable{false};
+     bool isUserPortable{false};
+@@ -4272,3 +4283,9 @@ std::string ArbitraryBlockStorage::to_string() const
+ {
+     return std::string(data.begin(), data.end());
+ }
++
++std::string &surgeXXLUserDataPath()
++{
++    static std::string p; // SurgeXXL: set once by the plugin (engine.cpp), read by every SurgeStorage
++    return p;
++}
+diff --git a/third_party/surge/src/common/SurgeStorage.h b/third_party/surge/src/common/SurgeStorage.h
+index bf46a11..8574fb2 100644
+--- a/third_party/surge/src/common/SurgeStorage.h
++++ b/third_party/surge/src/common/SurgeStorage.h
+@@ -2260,4 +2260,7 @@ std::optional<std::vector<char>> getSurgeCommonBinaryResource(const std::string
+ */
+ #define TINYXML_SAFE_TO_ELEMENT(expr) ((expr) ? (expr)->ToElement() : NULL)
+ 
++/* SurgeXXL: the plugin's user data folder (Patches, Wavetables), set before a SurgeStorage is made */
++std::string &surgeXXLUserDataPath();
++
+ #endif // SURGE_SRC_COMMON_SURGESTORAGE_H
+diff --git a/third_party/surge/src/common/dsp/Effect.cpp b/third_party/surge/src/common/dsp/Effect.cpp
+index 255e35a..cc88193 100644
+--- a/third_party/surge/src/common/dsp/Effect.cpp
++++ b/third_party/surge/src/common/dsp/Effect.cpp
+@@ -28,7 +28,7 @@
+ #include "ChorusEffectImpl.h"
+ #include "CombulatorEffect.h"
+ #include "ConditionerEffect.h"
+-#include "ConvolutionEffect.h"
++/* SurgeXXL: no Convolution (its long blocks of work would cut the audio on an MPC) */
+ #include "DistortionEffect.h"
+ #include "DelayEffect.h"
+ #include "FlangerEffect.h"
+@@ -50,7 +50,7 @@
+ #include "chowdsp/NeuronEffect.h"
+ #include "chowdsp/CHOWEffect.h"
+ #include "chowdsp/ExciterEffect.h"
+-#include "chowdsp/SpringReverbEffect.h"
++/* SurgeXXL: no Spring Reverb */
+ #include "chowdsp/TapeEffect.h"
+ #include "DebugHelpers.h"
+ #include "AudioInputEffect.h"
+@@ -120,16 +120,12 @@ Effect *spawn_effect(int id, SurgeStorage *storage, FxStorage *fxdata, pdata *pd
+         return new WaveShaperEffect(storage, fxdata, pd);
+     case fxt_mstool:
+         return new MSToolEffect(storage, fxdata, pd);
+-    case fxt_spring_reverb:
+-        return new chowdsp::SpringReverbEffect(storage, fxdata, pd);
+     case fxt_bonsai:
+         return new BonsaiEffect(storage, fxdata, pd);
+     case fxt_audio_input:
+         return new AudioInputEffect(storage, fxdata, pd);
+     case fxt_floaty_delay:
+         return new FloatyDelayEffect(storage, fxdata, pd);
+-    case fxt_convolution:
+-        return new ConvolutionEffect(storage, fxdata, pd);
+ 
+     default:
+         return 0;
+diff --git a/third_party/surge/src/common/dsp/Wavetable.cpp b/third_party/surge/src/common/dsp/Wavetable.cpp
+index 143c174..4f64888 100644
+--- a/third_party/surge/src/common/dsp/Wavetable.cpp
++++ b/third_party/surge/src/common/dsp/Wavetable.cpp
+@@ -241,6 +241,10 @@ bool Wavetable::BuildWT(void *wdata, wt_header &wh, bool AppendSilence)
+         }
+ 
+         padding = 3 - trailing;
++
++        // SurgeXXL: a sample that already fills the table has no room for them, and Surge played it without them until
++        // 1.3.4. "Bowed String" of the shipped LinnStrument MPE patches has two: refused, it plays some other wave.
++        padding = std::min(padding, std::max(0, max_subtables - (int)(unsigned)newTables));
+     }
+ 
+     if ((unsigned)newTables + (unsigned)padding > (unsigned)max_subtables)

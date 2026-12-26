@@ -156,7 +156,7 @@ void LFOModulationSource::msegEnvelopePhaseAdjustment()
 
 void LFOModulationSource::initPhaseFromStartPhase()
 {
-    phase = localcopy[startphase].f;
+    phase = startPhaseClamped();
     phaseInitialized = true;
 
     if (lfo->shape.val.i == lt_tri && lfo->rate.deactivated && !lfo->unipolar.val.b)
@@ -183,7 +183,7 @@ void LFOModulationSource::attackFrom(float start)
 {
     // For VLFO you don't need this but SLFO get recycled, so you do
     if (!is_display)
-        msegstate = Surge::MSEG::EvaluatorState();
+        msegstate = Surge::MSEG::EvaluatorState(storage->rand_u32());
 
     if (!phaseInitialized)
     {
@@ -217,7 +217,7 @@ void LFOModulationSource::attackFrom(float start)
 
     if (is_display)
     {
-        phase = lfo->start_phase.val.f;
+        phase = startPhaseClamped();
 
         if (lfo->shape.val.i == lt_stepseq)
         {
@@ -239,7 +239,7 @@ void LFOModulationSource::attackFrom(float start)
         }
         else
         {
-            phaseslider = localcopy[startphase].f;
+            phaseslider = startPhaseClamped();
         }
 
         // With modulation the phaseslider can be outside [0, 1), as in #1524
@@ -483,6 +483,7 @@ void LFOModulationSource::attackFrom(float start)
         formulastate.deform = localcopy[ideform].f;
         formulastate.tempo = storage->temposyncratio * 120.0;
         formulastate.songpos = storage->songpos;
+        formulastate.isPlaying = storage->isPlaying;
 
         formulastate.isVoice = isVoice;
 
@@ -1211,10 +1212,11 @@ void LFOModulationSource::process_block()
         formulastate.deform = localcopy[ideform].f;
         formulastate.tempo = storage->temposyncratio * 120.0;
         formulastate.songpos = storage->songpos;
+        formulastate.isPlaying = storage->isPlaying;
 
         formulastate.isVoice = isVoice;
 
-        float tmpout[Surge::Formula::max_formula_outputs] = {0, 0, 0, 0, 0, 0, 0, 0};
+        float tmpout[Surge::Formula::max_formula_outputs] = {0};
 
         Surge::Formula::valueAt(unwrappedphase_intpart, phase, storage, fs, &formulastate, tmpout);
 
@@ -1238,6 +1240,10 @@ void LFOModulationSource::process_block()
         // Since I'm (right now) the only vector valued modulator just do a little
         // chute and ladder dance here on the output and return
         auto magnf = limit_range(lfo->magnitude.get_extended(localcopy[magn].f), -3.f, 3.f);
+        if (!formulastate.useAmplitude)
+        {
+            magnf = 1.f;
+        }
         auto uni = lfo->unipolar.val.b;
 
         for (auto i = 0; i < formulastate.activeoutputs; ++i)

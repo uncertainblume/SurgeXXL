@@ -29,8 +29,9 @@
 
 #include "sst/basic-blocks/dsp/CorrelatedNoise.h"
 #include "sst/basic-blocks/dsp/Interpolators.h"
+#include "sst/basic-blocks/dsp/RNG.h"
+#include "sst/basic-blocks/dsp/FastMath.h"
 
-#include <random>
 #include <cmath>
 #include <cassert>
 
@@ -38,12 +39,13 @@ namespace sst::basic_blocks::modulators
 {
 
 // For context on SRProvider see the ADSRDAHD Envelope
-template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
+template <typename SRProvider, int BLOCK_SIZE, bool clampDeform = false> struct SimpleLFO
 {
     SRProvider *srProvider{nullptr};
-    std::default_random_engine gen;
-    std::uniform_real_distribution<float> distro;
-    std::function<float()> urng = []() { return 0; };
+
+    sst::basic_blocks::dsp::RNG &objrngRef;
+    sst::basic_blocks::dsp::RNG objrng{0}; // this is unused in ext ref so seed only if used
+    std::function<float()> urng = []() { return 0.f; };
 
     static_assert((BLOCK_SIZE >= 8) & !(BLOCK_SIZE & (BLOCK_SIZE - 1)),
                   "Block size must be power of 2 8 or above.");
@@ -54,23 +56,22 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
 
     float rngCurrent{0};
 
-    SimpleLFO(SRProvider *s, uint32_t seed = rand()) : srProvider(s)
+    SimpleLFO(SRProvider *s, sst::basic_blocks::dsp::RNG &extRng) : srProvider(s), objrngRef(extRng)
     {
-        gen = std::default_random_engine();
-        gen.seed(seed);
-        distro = std::uniform_real_distribution<float>(-1.f, 1.f);
-        urng = [this]() -> float { return distro(gen); };
+        urng = [this]() -> float { return objrngRef.unifPM1(); };
 
         for (int i = 0; i < BLOCK_SIZE; ++i)
             outputBlock[i] = 0;
+    }
 
-        rngState[0] = urng();
-        rngState[1] = urng();
-        for (int i = 0; i < 4; ++i)
-        {
-            rngCurrent = dsp::correlated_noise_o2mk2_suppliedrng(rngState[0], rngState[1], 0, urng);
-            rngHistory[3 - i] = rngCurrent;
-        }
+    [[deprecated("Use the two-arg constructor with an external RNG")]] SimpleLFO(SRProvider *s)
+        : srProvider(s), objrngRef(objrng)
+    {
+        objrng.reseedWithClock();
+        urng = [this]() -> float { return objrng.unifPM1(); };
+
+        for (int i = 0; i < BLOCK_SIZE; ++i)
+            outputBlock[i] = 0;
     }
 
     enum Shape
@@ -82,16 +83,54 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
         PULSE,
         SMOOTH_NOISE,
         SH_NOISE,
-        RANDOM_TRIGGER
+        RANDOM_TRIGGER,
+        SAW_TRI_RAMP
     };
 
     float lastTarget{0};
     float outputBlock[BLOCK_SIZE];
-    float phase{0};
+    // double so temposynced rates don't drift against the host
+    double phase{0};
 
-    inline float bend1(float x, float d)
+    // the noise shapes prime on first use, so construction draws nothing
+    bool randomPrimed{false};
+    inline void restartRandomSequence(double corr)
     {
-        auto a = 0.5 * std::clamp(d, -3.f, 3.f);
+        randomPrimed = true;
+        rngState[0] = urng();
+        rngState[1] = urng();
+        // We have to restart and make sure the correlation filter works so do two things
+        // First, warm it up with a quick blast. Second, if it does produce out of bound value
+        // then try again.
+        for (auto i = 0; i < 50; ++i)
+        {
+            rngCurrent =
+                dsp::correlated_noise_o2mk2_suppliedrng(rngState[0], rngState[1], corr, urng);
+        }
+        int its{0};
+        bool allGood{false};
+        while (its < 20 && !allGood)
+        {
+            allGood = true;
+            for (int i = 0; i < 4; ++i)
+            {
+                rngCurrent =
+                    dsp::correlated_noise_o2mk2_suppliedrng(rngState[0], rngState[1], corr, urng);
+                rngHistory[3 - i] = rngCurrent;
+                allGood = allGood && rngHistory[3 - i] > -1 && rngHistory[3 - i] < 1;
+            }
+            its++;
+        }
+    }
+
+    inline float bend1(float x, float d) const
+    {
+        if (d == 0)
+            return x;
+        if constexpr (clampDeform)
+            d = std::clamp(d, -3.f, 3.f);
+        auto a = 0.5 * d;
+
         x = x - a * x * x + a;
         x = x - a * x * x + a;
         return x;
@@ -101,10 +140,8 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
     {
         attack(lshape);
 
-        gen = std::default_random_engine();
-        gen.seed(525600 + 8675309);
-        distro = std::uniform_real_distribution<float>(-1.f, 1.f);
-        urng = [this]() -> float { return distro(gen); };
+        objrngRef.reseedForDisplay();
+        urng = [this]() -> float { return objrngRef.forDisplay(); };
 
         for (int i = 0; i < BLOCK_SIZE; ++i)
             outputBlock[i] = 0;
@@ -119,13 +156,19 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
         lastDPhase = 0;
         amplitude = 1;
     }
-    // FIXME - make this work for proper attacks
+
+    bool needsRandomRestart{false};
     inline void attack(const int lshape)
     {
         phase = 0;
         lastDPhase = 0;
         for (int i = 0; i < BLOCK_SIZE; ++i)
             outputBlock[i] = 0;
+
+        // a non-noise shape must clear this or applyPhaseOffset clamps instead of wrapping
+        needsRandomRestart = (lshape == SH_NOISE || lshape == SMOOTH_NOISE);
+        if (needsRandomRestart)
+            phase = 1.000001;
     }
 
     float lastDPhase{0};
@@ -134,8 +177,10 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
         if (dPhase != lastDPhase)
         {
             phase += dPhase - lastDPhase;
-            if (phase > 1)
+            if (phase > 1 && !needsRandomRestart)
                 phase -= 1;
+            if (needsRandomRestart)
+                phase = std::clamp(phase, 0.0, 1.999999);
         }
         lastDPhase = dPhase;
     }
@@ -152,11 +197,29 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
         }
     }
 
-    inline void process_block(const float r, const float d, const int lshape, bool reverse = false)
+    // full deform as noise correlation pushes the correlated noise out of bounds
+    static constexpr double noiseDeformToCorrelation{0.8};
+
+    float lastRate{-123485924.0}, lastSR{0};
+    double lastFRate{0}, lastTSScale{-76543.2};
+    inline void process_block(const float r, const float d, const int lshape, bool reverse = false,
+                              double tsScale = 1.0, float phaseDeformAngle = 0)
     {
         float target{0.f};
 
-        auto frate = srProvider->envelope_rate_linear_nowrap(-r);
+        // an un-attacked noise lfo still needs a history to read its first cycle from
+        if (!randomPrimed && !needsRandomRestart && (lshape == SH_NOISE || lshape == SMOOTH_NOISE))
+            restartRandomSequence(d * noiseDeformToCorrelation);
+
+        auto frate = lastFRate;
+        if (r != lastRate || tsScale != lastTSScale || lastSR != srProvider->samplerate)
+        {
+            frate = tsScale * srProvider->envelope_rate_linear_nowrap(-r);
+            lastRate = r;
+            lastFRate = frate;
+            lastTSScale = tsScale;
+            lastSR = srProvider->samplerate;
+        }
         phase += frate * (reverse ? -1 : 1);
         int phaseMidpoint{0};
         bool phaseTurned{false};
@@ -165,8 +228,12 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
         {
             if (lshape == SH_NOISE || lshape == SMOOTH_NOISE)
             {
-                // The deform can push correlated noise out of bounds
-                auto ud = d * 0.8;
+                auto ud = d * noiseDeformToCorrelation;
+                if (needsRandomRestart)
+                {
+                    restartRandomSequence(ud);
+                    needsRandomRestart = false;
+                }
                 rngCurrent =
                     dsp::correlated_noise_o2mk2_suppliedrng(rngState[0], rngState[1], ud, urng);
 
@@ -179,7 +246,7 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
             if (phase > 1)
             {
                 phase -= 1;
-                phaseMidpoint = std::clamp((int)std::round(frate / std::max(phase, 0.00001f)), 0,
+                phaseMidpoint = std::clamp((int)std::round(frate / std::max(phase, 0.00001)), 0,
                                            BLOCK_SIZE - 1);
                 phaseTurned = true;
             }
@@ -192,8 +259,43 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
         switch (shp)
         {
         case SINE:
-            target = bend1(std::sin(2.0 * M_PI * phase), d);
-            break;
+        {
+            // target = bend1(std::sin(2.0 * M_PI * phase), d);
+            // -sin(x-pi) == sin(x) but since phase[0,1] and fast [-pi,pi] this gets us
+            float s = 0.f;
+            if (phaseDeformAngle == 0)
+            {
+                s = -dsp::fastsin(2.0 * M_PI * (phase - 0.5));
+            }
+            else
+            {
+                auto x = phase;
+                auto g = -0.9999 * phaseDeformAngle;
+                auto q = x / (1 - g);
+                if (q < 0.25)
+                {
+                    s = -dsp::fastsin(2.0 * M_PI * (q - 0.5));
+                }
+                else
+                {
+                    auto m = 0.5 / (1 - 0.5 * (1 - g));
+                    auto b = 0.25 * (1 - m * (1 - g));
+                    auto r = m * x + b;
+                    if (r > 0.25 && r <= 0.75)
+                    {
+                        s = -dsp::fastsin(2.0 * M_PI * (r - 0.5));
+                    }
+                    else
+                    {
+                        auto q2 = q + 1 - 1 / (1 - g);
+                        s = -dsp::fastsin(2.0 * M_PI * (q2 - 0.5));
+                    }
+                }
+            }
+
+            target = bend1(s, d);
+        }
+        break;
         case RAMP:
             target = bend1(2 * phase - 1, d);
             break;
@@ -209,14 +311,81 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
             break;
         }
         case PULSE:
-            target = (phase < (d + 1) * 0.5) ? 1 : -1;
+            if (phaseDeformAngle == 0)
+            {
+                target = (phase < (d + 1) * 0.5) ? 1 : -1;
+            }
+            else
+            {
+                auto useRamp = phaseDeformAngle > 0;
+                auto dw = std::fabs(phaseDeformAngle);
+
+                // OK so what we want to do is smooth the upswing and downswing
+                // the width of the pulse is (d+1)*0.5 but we always want the shorter
+                // pulse
+                auto pw = (d + 1) * 0.5;
+                auto npw = (pw > 0.5) ? (1 - pw) : (pw);
+                auto rpw = npw * dw;
+
+                // are we in the upswing period
+                if (phase < rpw / 2 || phase + rpw / 2 >= 1)
+                {
+                    auto q = (phase + rpw / 2);
+                    if (q > 1)
+                        q -= 1;
+                    q = q / rpw;
+                    target = 2 * q - 1;
+                    if (!useRamp)
+                        target = dsp::fastsin(target * M_PI * 0.5);
+                }
+                // or the downswing
+                else if (phase >= pw - rpw / 2 && phase < pw + rpw / 2)
+                {
+                    auto q = phase - (pw - rpw / 2);
+                    if (q > 1)
+                        q -= 1;
+                    if (q < 0)
+                        q += 1;
+                    q = q / rpw;
+                    target = 2 * (1 - q) - 1;
+                    if (!useRamp)
+                        target = dsp::fastsin(target * M_PI * 0.5);
+                }
+                else
+                {
+                    target = phase < pw ? 1 : -1;
+                }
+            }
             break;
         case SMOOTH_NOISE:
             target =
                 dsp::cubic_ipol(rngHistory[3], rngHistory[2], rngHistory[1], rngHistory[0], phase);
+            if (phaseDeformAngle < 0)
+            {
+                auto lt = dsp::cubic_ipol(rngHistory[3], rngHistory[2], rngHistory[1],
+                                          rngHistory[0], std::sqrt(phase));
+                target = -phaseDeformAngle * lt + (1 + phaseDeformAngle) * target;
+            }
+            else if (phaseDeformAngle > 0)
+            {
+                auto lt = dsp::cubic_ipol(rngHistory[3], rngHistory[2], rngHistory[1],
+                                          rngHistory[0], phase * phase * phase * phase);
+                target = phaseDeformAngle * lt + (1 - phaseDeformAngle) * target;
+            }
             break;
         case SH_NOISE:
             target = rngCurrent;
+            if (phaseDeformAngle > 0)
+            {
+                // we want if phase = 1 current if phase = 0 rngHistory[1]
+                auto lt = rngHistory[1] + (rngCurrent - rngHistory[1]) * phase;
+                target = phaseDeformAngle * lt + (1 - phaseDeformAngle) * target;
+            }
+            else if (phaseDeformAngle < 0)
+            {
+                auto lt = rngCurrent * (1 - phase);
+                target = -phaseDeformAngle * lt + (1 + phaseDeformAngle) * target;
+            }
             break;
         case RANDOM_TRIGGER:
         {
@@ -240,13 +409,41 @@ template <typename SRProvider, int BLOCK_SIZE> struct SimpleLFO
             }
         }
         break;
+        case SAW_TRI_RAMP:
+        {
+            auto q = phaseDeformAngle * 0.5 + 0.5;
+            auto res = 0.f;
+            if (q == 0)
+            {
+                res = 1 - phase;
+            }
+            else if (q == 1)
+            {
+                res = phase;
+            }
+            else
+            {
+                if (phase < q)
+                {
+                    res = phase / q;
+                }
+                else
+                {
+                    res = (q - phase) / (1 - q) + 1;
+                }
+            }
+
+            target = bend1(2 * res - 1, d);
+        }
+        break;
 
         default:
             target = 0.0;
             break;
         }
         target = target * amplitude;
-        if (phaseMidpoint > 0 && (shp == PULSE || shp == SH_NOISE || shp == RANDOM_TRIGGER))
+        if (phaseMidpoint > 0 &&
+            ((shp == PULSE && phaseDeformAngle == 0) || shp == SH_NOISE || shp == RANDOM_TRIGGER))
         {
             for (int i = 0; i < phaseMidpoint; ++i)
                 outputBlock[i] = lastTarget;

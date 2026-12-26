@@ -23,6 +23,8 @@
 #include "SurgeStorage.h"
 #include "Parameter.h"
 #include "DSPUtils.h"
+#include "WavetableOscillator.h"
+#include <cmath>
 #include <cstring>
 #include <iomanip>
 #include <sstream>
@@ -163,7 +165,7 @@ void Parameter::set_name(const char *n)
 {
     strxcpy(dispname, n, NAMECHARS);
     create_fullname(dispname, fullname, ctrlgroup, ctrlgroup_entry);
-    parameterNameUpdated = true;
+    parameterInfoUpdated = true;
 }
 
 Parameter *Parameter::assign(ParameterIDCounter::promise_t idp, int pid, const char *name,
@@ -260,8 +262,10 @@ bool Parameter::can_temposync() const
     case ct_envtime_deformable:
     case ct_envtime_deactivatable:
     case ct_envtime_linkable_delay:
+    case ct_envtime_delay_line_mode:
     case ct_envtime_lfodecay:
     case ct_reverbpredelaytime:
+    case ct_floaty_delay_time:
         return true;
     }
     return false;
@@ -299,6 +303,7 @@ bool Parameter::can_extend_range() const
     case ct_percent_oscdrift:
     case ct_twist_aux_mix:
     case ct_countedset_percent_extendable:
+    case ct_countedset_percent_extendable_wtdeform:
     case ct_dly_fb_clippingmodes:
     case ct_bonsai_bass_boost:
     case ct_detuning:
@@ -347,6 +352,7 @@ bool Parameter::can_deactivate() const
     case ct_wstype:
     case ct_filtertype:
     case ct_amplitude_clipper:
+    case ct_modern_trimix:
         return true;
     }
     return false;
@@ -368,6 +374,7 @@ bool Parameter::has_deformoptions() const
     case ct_percent_with_string_deform_hook:
     case ct_percent_bipolar_with_string_filter_hook:
     case ct_lfodeform:
+    case ct_lfotrigmode:
     case ct_modern_trimix:
     case ct_alias_mask:
     case ct_tape_drive:
@@ -376,8 +383,13 @@ bool Parameter::has_deformoptions() const
     case ct_amplitude_ringmod:
     case ct_bonsai_bass_boost:
     case ct_envtime_deformable:
+    case ct_envtime_delay_line_mode:
+    case ct_envtime_linkable_delay:
     case ct_filter_feedback:
     case ct_osc_feedback_negative:
+    case ct_countedset_percent_extendable_wtdeform:
+    case ct_osccount_or_playcount:
+    case ct_syncpitch_deformable:
         return true;
     default:
         break;
@@ -426,6 +438,7 @@ bool Parameter::is_bipolar() const
     case ct_pitch4oct:
     case ct_modern_trimix:
     case ct_oscspread_bipolar:
+    case ct_floaty_delay_playrate:
     case ct_bonsai_bass_boost:
         res = true;
         break;
@@ -465,6 +478,7 @@ bool Parameter::is_discrete_selection() const
     case ct_airwindows_fx:
     case ct_flangermode:
     case ct_fxlfowave:
+    case ct_fxlfowave_extended:
     case ct_distortion_waveshape:
     case ct_reson_mode:
     case ct_vocoder_bandcount:
@@ -527,6 +541,7 @@ void Parameter::set_user_data(ParamUserData *ud)
     {
     case ct_countedset_percent:
     case ct_countedset_percent_extendable:
+    case ct_countedset_percent_extendable_wtdeform:
         if (dynamic_cast<CountedSetUserData *>(ud))
         {
             user_data = ud;
@@ -572,17 +587,22 @@ void Parameter::set_user_data(ParamUserData *ud)
 
 void Parameter::set_type(int ctrltype)
 {
-    this->ctrltype = ctrltype;
-    posy_offset = 0;
-    moverate = 1.f;
-
-    affect_other_parameters = false;
+    /*
+     * Unpublish first, publish last: this->ctrltype is assigned at the end of this function so
+     * an unsynchronized reader sees the old type with its own handlers rather than the new type
+     * paired with ranges that have not been written yet. Every switch below reads the argument,
+     * not the member. See #6619
+     */
     user_data = nullptr;
+    basicBlocksParamMetaData = nullptr;
     dynamicName = nullptr;
     dynamicBipolar = nullptr;
     dynamicDeactivation = nullptr;
 
-    basicBlocksParamMetaData = {};
+    posy_offset = 0;
+    moverate = 1.f;
+
+    affect_other_parameters = false;
 
     /*
     ** Note we now have two ctrltype switches. This one sets ranges
@@ -604,6 +624,7 @@ void Parameter::set_type(int ctrltype)
         val_default.f = 0;
         break;
     case ct_syncpitch:
+    case ct_syncpitch_deformable:
         valtype = vt_float;
         val_min.f = 0;
         val_max.f = 60;
@@ -636,9 +657,14 @@ void Parameter::set_type(int ctrltype)
         moverate = 0.5f;
         val_default.f = 0;
         break;
+    case ct_freq_audible_fm3_extendable:
+        valtype = vt_float;
+        val_min.f = -60;   // 8.18 Hz
+        val_max.f = 70;    // 14917.24 Hz
+        val_default.f = 0; // 261.63 Hz
+        break;
     case ct_freq_audible:
     case ct_freq_audible_deactivatable:
-    case ct_freq_audible_fm3_extendable:
     case ct_freq_audible_with_tunability:
         valtype = vt_float;
         val_min.f = -60;   // 13.75 Hz
@@ -784,11 +810,24 @@ void Parameter::set_type(int ctrltype)
     case ct_envtime_deformable:
     case ct_envtime_deactivatable:
     case ct_envtime_linkable_delay:
+    case ct_envtime_delay_line_mode:
     case ct_envtime_lfodecay:
         valtype = vt_float;
         val_min.f = -8;
         val_max.f = 5;
         val_default.f = 0;
+        break;
+    case ct_floaty_warp_time:
+        valtype = vt_float;
+        val_min.f = -3;
+        val_max.f = 4;
+        val_default.f = 0;
+        break;
+    case ct_floaty_delay_time:
+        valtype = vt_float;
+        val_min.f = -5.64386;     // 20ms
+        val_max.f = 3;            // 8s
+        val_default.f = -1.73697; // 300ms
         break;
     case ct_delaymodtime:
     case ct_chorusmodtime:
@@ -937,7 +976,7 @@ void Parameter::set_type(int ctrltype)
     case ct_filtertype:
         valtype = vt_int;
         val_min.i = 0;
-        val_max.i = sst::filters::num_filter_types - 1;
+        val_max.i = n_surge_filter_types - 1;
         val_default.i = 0;
         break;
     case ct_filtersubtype:
@@ -966,6 +1005,7 @@ void Parameter::set_type(int ctrltype)
         val_default.i = 0;
         break;
     case ct_osccount:
+    case ct_osccount_or_playcount:
         valtype = vt_int;
         val_min.i = 1;
         val_max.i = 16;
@@ -1069,13 +1109,13 @@ void Parameter::set_type(int ctrltype)
         break;
     case ct_sineoscmode:
         val_min.i = 0;
-        val_max.i = 27;
+        val_max.i = 27 + 4; // In surge 1.4 added 4 corrected shapes
         valtype = vt_int;
         val_default.i = 0;
         break;
     case ct_ringmod_sineoscmode:
         val_min.i = 0;
-        val_max.i = 28; // above sineosc + 1 for audio in
+        val_max.i = 28 + 4; // above sineosc + 1 for audio in
         valtype = vt_int;
         val_default.i = 0;
         break;
@@ -1123,6 +1163,7 @@ void Parameter::set_type(int ctrltype)
         break;
     case ct_countedset_percent:
     case ct_countedset_percent_extendable:
+    case ct_countedset_percent_extendable_wtdeform:
         val_min.f = 0;
         val_max.f = 1;
         valtype = vt_float;
@@ -1152,6 +1193,12 @@ void Parameter::set_type(int ctrltype)
         val_max.i = 5; // sin, tri, saw, s&g, s&h, square
         val_default.i = 0;
         break;
+    case ct_fxlfowave_extended:
+        valtype = vt_int;
+        val_min.i = 0;
+        val_max.i = 6; // sin, tri, ramp, saw, square, noise, s&h
+        val_default.i = 0;
+        break;
     case ct_twist_engine:
         valtype = vt_int;
         val_min.i = 0;
@@ -1160,11 +1207,18 @@ void Parameter::set_type(int ctrltype)
         break;
     case ct_ensemble_stages:
     {
+#if defined(_M_ARM64EC)
+        valtype = vt_int;
+        val_min.i = 0;
+        val_max.i = 1;
+        val_default.i = 0;
+#else
         extern int ensemble_stage_count();
         valtype = vt_int;
         val_min.i = 0;
         val_max.i = ensemble_stage_count() - 1;
         val_default.i = 0;
+#endif
         break;
     }
     case ct_stringosc_excitation_model:
@@ -1340,22 +1394,36 @@ void Parameter::set_type(int ctrltype)
     case ct_bonsai_sat_filter:
         valtype = vt_int;
         val_min.i = 0;
-        val_default.i = 0;
         val_max.i = 1;
+        val_default.i = 0;
         break;
 
     case ct_bonsai_sat_mode:
         valtype = vt_int;
         val_min.i = 0;
-        val_default.i = 1;
         val_max.i = 3;
+        val_default.i = 1;
         break;
 
     case ct_bonsai_noise_mode:
         valtype = vt_int;
         val_min.i = 0;
-        val_default.i = 0;
         val_max.i = 1;
+        val_default.i = 0;
+        break;
+
+    case ct_floaty_delay_playrate:
+        valtype = vt_float;
+        val_min.f = -5.f;
+        val_max.f = 5.f;
+        val_default.f = 1.f;
+        break;
+
+    case ct_convolution_delay:
+        valtype = vt_float;
+        val_min.f = 0.f;
+        val_max.f = 1.f;
+        val_default.f = 0.f;
         break;
 
     case ct_none:
@@ -1398,10 +1466,14 @@ void Parameter::set_type(int ctrltype)
     case ct_rotarydrive:
     case ct_countedset_percent:
     case ct_countedset_percent_extendable:
+    case ct_countedset_percent_extendable_wtdeform:
     case ct_lfoamplitude:
     case ct_lfophaseshuffle:
     case ct_reson_res_extendable:
     case ct_modern_trimix:
+    case ct_floaty_warp_time:
+    case ct_floaty_delay_time:
+    case ct_floaty_delay_playrate:
     case ct_alias_mask:
     case ct_tape_drive:
         displayType = LinearWithScale;
@@ -1465,6 +1537,7 @@ void Parameter::set_type(int ctrltype)
     case ct_pitch4oct:
     case ct_pitch_extendable_very_low_minval:
     case ct_syncpitch:
+    case ct_syncpitch_deformable:
     case ct_freq_mod:
     case ct_flangerpitch:
         displayType = LinearWithScale;
@@ -1491,7 +1564,18 @@ void Parameter::set_type(int ctrltype)
     case ct_freq_ringmod:
         displayType = ATwoToTheBx;
         snprintf(displayInfo.unit, DISPLAYINFO_TXT_SIZE, "Hz");
-        displayInfo.a = (ctrltype == ct_freq_ringmod) ? 8.175798 : 440.0;
+        if (ctrltype == ct_freq_ringmod)
+        {
+            displayInfo.a = 8.175798;
+        }
+        else if (ctrltype == ct_freq_audible_fm3_extendable)
+        {
+            displayInfo.a = 440 * pow(2.f, -9.f / 12.f);
+        }
+        else
+        {
+            displayInfo.a = 440.0;
+        }
         displayInfo.b = 1.0f / 12.0f;
         displayInfo.decimals = 2;
         displayInfo.modulationCap = 880.f * powf(2.0, (val_max.f) / 12.0f);
@@ -1518,6 +1602,7 @@ void Parameter::set_type(int ctrltype)
     case ct_envtime_deformable:
     case ct_envtime_deactivatable:
     case ct_envtime_linkable_delay:
+    case ct_envtime_delay_line_mode:
     case ct_reverbtime:
     case ct_reverbpredelaytime:
     case ct_chorusmodtime:
@@ -1693,6 +1778,13 @@ void Parameter::set_type(int ctrltype)
         snprintf(displayInfo.minLabel, DISPLAYINFO_TXT_SIZE, "Off");
         snprintf(displayInfo.maxLabel, DISPLAYINFO_TXT_SIZE, "On");
         break;
+
+    case ct_convolution_delay:
+        displayType = LinearWithScale;
+        displayInfo.customFeatures |= ParamDisplayFeatures::kSwitchesFromSecToMillisec;
+        displayInfo.decimals = 2;
+        snprintf(displayInfo.unit, DISPLAYINFO_TXT_SIZE, "s");
+        break;
     }
 
     switch (ctrltype)
@@ -1703,12 +1795,16 @@ void Parameter::set_type(int ctrltype)
     case ct_pitch4oct:
     case ct_pitch_extendable_very_low_minval:
     case ct_syncpitch:
+    case ct_syncpitch_deformable:
     case ct_oscspread:
         displayInfo.customFeatures |= kAllowsTuningFractionTypein;
         break;
     default:
         break;
     }
+
+    // Everything the new type implies is set up now, so publish it. See the note at the top.
+    this->ctrltype = ctrltype;
 }
 
 void Parameter::bound_value(bool force_integer)
@@ -1781,6 +1877,7 @@ void Parameter::bound_value(bool force_integer)
         case ct_pitch4oct:
         case ct_pitch_semi7bp:
         case ct_syncpitch:
+        case ct_syncpitch_deformable:
         {
             if (!extend_range)
             {
@@ -1879,6 +1976,7 @@ void Parameter::bound_value(bool force_integer)
         case ct_envtime_deformable:
         case ct_envtime_deactivatable:
         case ct_envtime_linkable_delay:
+        case ct_envtime_delay_line_mode:
         case ct_envtime_lfodecay:
         case ct_reverbtime:
         case ct_reverbpredelaytime:
@@ -1913,6 +2011,7 @@ void Parameter::bound_value(bool force_integer)
             break;
         }
         case ct_bandwidth:
+        case ct_convolution_delay:
         {
             val.f = floor(val.f * 10) / 10.0;
             break;
@@ -1933,6 +2032,7 @@ void Parameter::bound_value(bool force_integer)
         }
         case ct_countedset_percent:
         case ct_countedset_percent_extendable:
+        case ct_countedset_percent_extendable_wtdeform:
         {
             CountedSetUserData *cs = reinterpret_cast<CountedSetUserData *>(user_data);
             if (cs)
@@ -2018,7 +2118,10 @@ bool Parameter::supportsDynamicName() const
     switch (ctrltype)
     {
     case ct_modern_trimix:
+    case ct_lfoamplitude:
+    case ct_lfodeform:
     case ct_lfophaseshuffle:
+    case ct_lforate_deactivatable:
     case ct_percent:
     case ct_percent_bipolar:
     case ct_percent_bipolar_deactivatable:
@@ -2028,6 +2131,8 @@ bool Parameter::supportsDynamicName() const
     case ct_pitch_extendable_very_low_minval:
     case ct_freq_audible_very_low_minval:
     case ct_tape_drive:
+    case ct_oscspread:
+    case ct_osccount_or_playcount:
         return true;
     default:
         break;
@@ -2111,11 +2216,48 @@ void Parameter::set_storage_value(float f)
     }
 }
 
+void Parameter::sanitizeStreamedValue()
+{
+    if (ctrltype == ct_none)
+    {
+        return;
+    }
+
+    switch (valtype)
+    {
+    case vt_int:
+        val.i = std::clamp(val.i, val_min.i, val_max.i);
+        break;
+    case vt_bool:
+    {
+        // the streamed int lands in val.i, and any byte but 0 or 1 is not a bool
+        unsigned char raw;
+        memcpy(&raw, &val.b, 1);
+        if (raw > 1)
+        {
+            val.b = true;
+        }
+        break;
+    }
+    case vt_float:
+        if (!std::isfinite(val.f))
+        {
+            val.f = val_default.f;
+        }
+        break;
+    }
+}
+
 void Parameter::set_extend_range(bool er)
 {
     bool prior_extend = extend_range;
 
     extend_range = er;
+
+    if (er != prior_extend)
+    {
+        parameterInfoUpdated = true;
+    }
 
     if (!extend_range)
     {
@@ -2134,37 +2276,75 @@ void Parameter::set_extend_range(bool er)
             {
                 val.f = val_min.f;
             }
+            else if (val.f > val_max.f)
+            {
+                val.f = val_max.f;
+            }
 
             displayType = LinearWithScale;
             snprintf(displayInfo.unit, DISPLAYINFO_TXT_SIZE, "semitones");
             displayInfo.supportsNoteName = false;
-            displayInfo.customFeatures = ParamDisplayFeatures::kUnitsAreSemitonesOrKeys;
-            displayInfo.customFeatures |= kAllowsTuningFractionTypein;
+            displayInfo.customFeatures = ParamDisplayFeatures::kUnitsAreSemitonesOrKeys |
+                                         ParamDisplayFeatures::kAllowsTuningFractionTypein;
         }
         break;
         case ct_freq_audible_fm3_extendable:
         {
-            val_min.f = -60; // 13.75 Hz
+            val_min.f = -60; // 8.18 Hz
+
+            if (val.f < val_min.f)
+            {
+                val.f = val_min.f;
+            }
         }
         break;
         case ct_freq_reson_band1:
         {
             // Why the heck are we modifying this here?
             val_max.f = -6.6305f; // 300 Hz
+
+            if (val.f > val_max.f)
+            {
+                val.f = val_max.f;
+            }
         }
         break;
         case ct_freq_reson_band2:
         {
             val_min.f = -6.6305f;  // 300 Hz
             val_max.f = 21.23265f; // 1500 Hz
+
+            if (val.f < val_min.f)
+            {
+                val.f = val_min.f;
+            }
+            else if (val.f > val_max.f)
+            {
+                val.f = val_max.f;
+            }
         }
         break;
         case ct_freq_reson_band3:
         {
             val_min.f = 21.23265f; // 1500 Hz
+
+            if (val.f < val_min.f)
+            {
+                val.f = val_min.f;
+            }
         }
         break;
         case ct_dly_fb_clippingmodes:
+        case ct_lfoamplitude:
+        {
+            val_min.f = 0.f;
+
+            if (val.f < val_min.f)
+            {
+                val.f = val_min.f;
+            }
+        }
+        break;
         case ct_lfophaseshuffle:
         {
             val_default.f = 0.f;
@@ -2206,7 +2386,7 @@ void Parameter::set_extend_range(bool er)
         break;
         case ct_freq_audible_fm3_extendable:
         {
-            val_min.f = -117.3763; // 0.5 Hz
+            val_min.f = -117.3763; // 0.30 Hz
         }
         break;
         case ct_freq_reson_band1:
@@ -2218,6 +2398,11 @@ void Parameter::set_extend_range(bool er)
         }
         break;
         case ct_dly_fb_clippingmodes:
+        case ct_lfoamplitude:
+        {
+            val_min.f = -1.f;
+        }
+        break;
         case ct_lfophaseshuffle:
         {
             val_default.f = 0.5f;
@@ -2268,8 +2453,6 @@ float Parameter::get_extended(float f) const
     case ct_filter_feedback:
     case ct_osc_feedback_negative:
         return 4.f * f;
-    case ct_lfoamplitude:
-        return (2.f * f) - 1.f;
     case ct_lfophaseshuffle:
     {
         return (2.f * f) - 1.f;
@@ -2402,24 +2585,20 @@ void Parameter::get_display_of_modulation_depth(char *txt, float modulationDepth
 {
 #define ITXT_SIZE 1024
 
-    int detailedMode = false;
+    const auto isHighPrecision = Surge::Storage::getValueDisplayIsHighPrecision(storage);
+    const auto displayPrecision = Surge::Storage::getValueDisplayPrecision(storage);
 
-    if (storage)
-    {
-        detailedMode =
-            Surge::Storage::getUserDefaultValue(storage, Surge::Storage::HighPrecisionReadouts, 0);
-    }
+    const auto *bbpmd = basicBlocksParamMetaData;
 
-    if (basicBlocksParamMetaData.has_value() && basicBlocksParamMetaData->supportsStringConversion)
+    if (bbpmd && bbpmd->supportsStringConversion)
     {
         auto fs = sst::basic_blocks::params::ParamMetaData::FeatureState()
-                      .withHighPrecision(detailedMode)
+                      .withHighPrecision(isHighPrecision)
                       .withTemposync(can_temposync() && temposync)
                       .withAbsolute(can_be_absolute() && absolute)
                       .withExtended(can_extend_range() && extend_range);
 
-        auto res = basicBlocksParamMetaData->modulationNaturalToString(val.f, modulationDepth,
-                                                                       isBipolar, fs);
+        auto res = bbpmd->modulationNaturalToString(val.f, modulationDepth, isBipolar, fs);
         if (res.has_value())
         {
 #if DEBUG_MOD_STRINGS
@@ -2449,12 +2628,11 @@ void Parameter::get_display_of_modulation_depth(char *txt, float modulationDepth
         }
         else
         {
-            std::cout << "Modulation formatting failed for [" << basicBlocksParamMetaData->name
-                      << "]" << std::endl;
+            std::cout << "Modulation formatting failed for [" << bbpmd->name << "]" << std::endl;
         }
     }
 
-    int dp = (detailedMode ? 6 : displayInfo.decimals);
+    int dp = (isHighPrecision ? 6 : displayInfo.decimals);
 
     const char *lowersep = "<", *uppersep = ">";
 
@@ -2561,7 +2739,7 @@ void Parameter::get_display_of_modulation_depth(char *txt, float modulationDepth
     {
         if (temposync)
         {
-            dp = (detailedMode ? 6 : 2);
+            dp = (isHighPrecision ? 6 : 2);
 
             switch (displaymode)
             {
@@ -2629,7 +2807,7 @@ void Parameter::get_display_of_modulation_depth(char *txt, float modulationDepth
                 {
                     dval *= 1000.f;
                     vu = "ms";
-                    vdp = detailedMode ? 2 : 1;
+                    vdp = isHighPrecision ? 2 : 1;
                     dmp *= 1000.f;
                     dmn *= 1000.f;
                     diffFac = 1000.f;
@@ -2839,7 +3017,7 @@ void Parameter::get_display_of_modulation_depth(char *txt, float modulationDepth
             auto freq = 440.0 * pow(2.0, (note - 69.0) / 12);
             auto frequp = 440.0 * pow(2.0, (noteup - 69.0) / 12);
             auto freqdn = 440.0 * pow(2.0, (notedn - 69.0) / 12);
-            int dp = (detailedMode ? 6 : 2);
+            int dp = (isHighPrecision ? 6 : 2);
 
             switch (displaymode)
             {
@@ -2890,7 +3068,7 @@ void Parameter::get_display_of_modulation_depth(char *txt, float modulationDepth
         }
 
         float exmf = qq;
-        int dp = (detailedMode ? 6 : 2);
+        int dp = (isHighPrecision ? 6 : 2);
 
         switch (displaymode)
         {
@@ -3007,7 +3185,7 @@ void Parameter::get_display_of_modulation_depth(char *txt, float modulationDepth
     {
         if (temposync)
         {
-            dp = (detailedMode ? 6 : 2);
+            dp = (isHighPrecision ? 6 : 2);
 
             auto mp = modulationDepth;
             auto mn = -modulationDepth;
@@ -3236,12 +3414,14 @@ void Parameter::getSemitonesOrKeys(std::string &str) const
 
 void Parameter::get_display_alt(char *txt, bool external, float ef) const
 {
-    if (basicBlocksParamMetaData.has_value() && basicBlocksParamMetaData->supportsStringConversion)
+    const auto *bbpmd = basicBlocksParamMetaData;
+
+    if (bbpmd && bbpmd->supportsStringConversion)
     {
         auto bbf = val.f;
         if (external)
-            bbf = basicBlocksParamMetaData->normalized01ToNatural(ef);
-        auto tryFormat = basicBlocksParamMetaData->valueToAlternateString(bbf);
+            bbf = bbpmd->normalized01ToNatural(ef);
+        auto tryFormat = bbpmd->valueToAlternateString(bbf);
         if (tryFormat.has_value())
         {
             strncpy(txt, tryFormat->c_str(), TXT_SIZE - 1);
@@ -3249,8 +3429,8 @@ void Parameter::get_display_alt(char *txt, bool external, float ef) const
         }
     }
 
-    int detailedMode =
-        Surge::Storage::getUserDefaultValue(storage, Surge::Storage::HighPrecisionReadouts, 0);
+    const auto isHighPrecision = Surge::Storage::getValueDisplayIsHighPrecision(storage);
+    const auto displayPrecision = Surge::Storage::getValueDisplayPrecision(storage);
 
     txt[0] = 0;
     switch (ctrltype)
@@ -3260,7 +3440,7 @@ void Parameter::get_display_alt(char *txt, bool external, float ef) const
     {
         float f = val.f;
         float fInv = 0.f;
-        int dec = detailedMode ? 6 : displayInfo.decimals;
+        int dec = isHighPrecision ? 6 : displayInfo.decimals;
         std::string u = "s";
 
         fInv = 1.f / (displayInfo.a * powf(2.0f, f * displayInfo.b));
@@ -3309,7 +3489,20 @@ void Parameter::get_display_alt(char *txt, bool external, float ef) const
             f = 69 * ((f - 16.0) / 16.0);
         }
 
-        int i_value = round(f) + ((ctrltype != ct_freq_ringmod) ? 69 : 0);
+        int i_value = round(f);
+        if (ctrltype == ct_freq_ringmod)
+        {
+            i_value += 0;
+        }
+        else if (ctrltype == ct_freq_audible_fm3_extendable)
+        {
+            i_value += 60;
+        }
+        else
+        {
+            i_value += 69;
+        }
+
         int oct_offset = 1;
 
         if (storage)
@@ -3341,8 +3534,21 @@ void Parameter::get_display_alt(char *txt, bool external, float ef) const
 
         break;
     }
+    case ct_floaty_delay_playrate:
+    {
+        int dec = isHighPrecision ? 6 : displayInfo.decimals;
+
+        if (val.f == 0.f)
+            snprintf(txt, TXT_SIZE, "N/A");
+        else
+            snprintf(txt, TXT_SIZE, "%.*f semitones", dec,
+                     -12.f * std::log2f(1.f / std::abs(val.f)));
+
+        break;
+    }
     case ct_countedset_percent:
     case ct_countedset_percent_extendable:
+    case ct_countedset_percent_extendable_wtdeform:
         if (user_data != nullptr)
         {
             // We check when set so the reinterpret cast is safe and fast
@@ -3416,15 +3622,12 @@ std::string Parameter::get_display(bool external, float ef) const
     float f;
     bool b;
 
-    int detailedMode = 0;
+    const auto isHighPrecision = Surge::Storage::getValueDisplayIsHighPrecision(storage);
+    const auto displayPrecision = Surge::Storage::getValueDisplayPrecision(storage);
 
-    if (storage)
-    {
-        detailedMode =
-            Surge::Storage::getUserDefaultValue(storage, Surge::Storage::HighPrecisionReadouts, 0);
-    }
+    const auto *bbpmd = basicBlocksParamMetaData;
 
-    if (basicBlocksParamMetaData.has_value() && basicBlocksParamMetaData->supportsStringConversion)
+    if (bbpmd && bbpmd->supportsStringConversion)
     {
         auto bbf = val.f;
         if (valtype == vt_int)
@@ -3432,15 +3635,15 @@ std::string Parameter::get_display(bool external, float ef) const
         if (valtype == vt_bool)
             bbf = val.b ? 1.f : 0.f;
         if (external)
-            bbf = basicBlocksParamMetaData->normalized01ToNatural(ef);
+            bbf = bbpmd->normalized01ToNatural(ef);
 
         auto fs = sst::basic_blocks::params::ParamMetaData::FeatureState()
-                      .withHighPrecision(detailedMode)
+                      .withHighPrecision(isHighPrecision)
                       .withTemposync(can_temposync() && temposync)
                       .withAbsolute(can_be_absolute() && absolute)
                       .withExtended(can_extend_range() && extend_range);
 
-        auto tryFormat = basicBlocksParamMetaData->valueToString(bbf, fs);
+        auto tryFormat = bbpmd->valueToString(bbf, fs);
         if (tryFormat.has_value())
             return *tryFormat;
     }
@@ -3504,7 +3707,7 @@ std::string Parameter::get_display(bool external, float ef) const
             }
 
             txt = fmt::format("{:.{}f} {:s}", displayInfo.scale * f,
-                              (detailedMode ? 6 : displayInfo.decimals), u);
+                              (isHighPrecision ? 6 : displayInfo.decimals), u);
 
             if (f >= val_max.f &&
                 (displayInfo.customFeatures & ParamDisplayFeatures::kHasCustomMaxString))
@@ -3545,7 +3748,7 @@ std::string Parameter::get_display(bool external, float ef) const
             getSemitonesOrKeys(u);
 
             float dval = displayInfo.a * powf(2.0f, f * displayInfo.b);
-            int dec = detailedMode ? 6 : displayInfo.decimals;
+            int dec = isHighPrecision ? 6 : displayInfo.decimals;
 
             if (displayInfo.customFeatures & ParamDisplayFeatures::kSwitchesFromSecToMillisec)
             {
@@ -3553,7 +3756,7 @@ std::string Parameter::get_display(bool external, float ef) const
                 {
                     dval *= 1000.f;
                     u = "ms";
-                    dec = detailedMode ? 2 : 1;
+                    dec = isHighPrecision ? 3 : 1;
                 }
             }
 
@@ -3597,7 +3800,7 @@ std::string Parameter::get_display(bool external, float ef) const
             }
             else
             {
-                txt = fmt::format("{:.{}f} dB", amp_to_db(f), (detailedMode ? 6 : 2));
+                txt = fmt::format("{:.{}f} dB", amp_to_db(f), (isHighPrecision ? 6 : 2));
             }
 
             return txt;
@@ -3615,7 +3818,7 @@ std::string Parameter::get_display(bool external, float ef) const
                 auto note = 69 + 69 * bpv;
                 auto freq = 440.0 * pow(2.0, (note - 69.0) / 12);
 
-                txt = fmt::format("{:.{}f} Hz", freq, (detailedMode ? 6 : 2));
+                txt = fmt::format("{:.{}f} Hz", freq, (isHighPrecision ? 6 : 2));
             }
             else
             {
@@ -3623,18 +3826,19 @@ std::string Parameter::get_display(bool external, float ef) const
 
                 if (extend_range && q < 0)
                 {
-                    txt = fmt::format("C : 1 / {:.{}f}", -get_extended(f), (detailedMode ? 6 : 2));
+                    txt =
+                        fmt::format("C : 1 / {:.{}f}", -get_extended(f), (isHighPrecision ? 6 : 2));
                 }
                 else
                 {
-                    txt = fmt::format("C : {:.{}f}", get_extended(f), (detailedMode ? 6 : 2));
+                    txt = fmt::format("C : {:.{}f}", get_extended(f), (isHighPrecision ? 6 : 2));
                 }
             }
             break;
         }
         case ct_chow_ratio:
         {
-            txt = fmt::format("1 : {:.{}f}", f, (detailedMode ? 6 : 2));
+            txt = fmt::format("1 : {:.{}f}", f, (isHighPrecision ? 6 : 2));
             break;
         }
         case ct_float_toggle:
@@ -3643,7 +3847,7 @@ std::string Parameter::get_display(bool external, float ef) const
             break;
         }
         default:
-            txt = fmt::format("{:.{}f}", f, (detailedMode ? 6 : 2));
+            txt = fmt::format("{:.{}f}", f, (isHighPrecision ? 6 : 2));
             break;
         }
         break;
@@ -3724,6 +3928,32 @@ std::string Parameter::get_display(bool external, float ef) const
         case ct_osccount:
             txt = fmt::format("{:d} voice{:s}", i, (i > 1 ? "s" : ""));
             break;
+        case ct_osccount_or_playcount:
+        {
+            // On the wavetable data oscillators this count doubles as a sample play count
+            // when the deform says so. The deform sits on this parameter, but whether the
+            // wavetable is a sample does not, so the oscillator still has to be reached.
+            bool asPlays = false;
+
+            if (deform_type == WavetableOscillator::SAMPLE_PLAY_COUNT && storage && scene > 0 &&
+                scene <= n_scenes && ctrlgroup == cg_OSC && ctrlgroup_entry >= 0 &&
+                ctrlgroup_entry < n_oscs)
+            {
+                asPlays = storage->getPatch().scene[scene - 1].osc[ctrlgroup_entry].wt.flags &
+                          wtf_is_sample;
+            }
+
+            if (asPlays)
+            {
+                txt = fmt::format("{:d}x", i);
+            }
+            else
+            {
+                txt = fmt::format("{:d} voice{:s}", i, (i > 1 ? "s" : ""));
+            }
+
+            break;
+        }
         case ct_fxtype:
             txt = fx_type_shortnames[limit_range(i, 0, (int)n_fx_types - 1)];
             break;
@@ -3734,8 +3964,7 @@ std::string Parameter::get_display(bool external, float ef) const
             txt = fxbypass_names[limit_range(i, 0, (int)n_fx_bypass - 1)];
             break;
         case ct_filtertype:
-            txt = sst::filters::filter_type_names[limit_range(
-                i, 0, (int)sst::filters::num_filter_types - 1)];
+            txt = sst::filters::filter_type_names[limit_range(i, 0, n_surge_filter_types - 1)];
             break;
         case ct_filtersubtype:
         {
@@ -3747,9 +3976,10 @@ std::string Parameter::get_display(bool external, float ef) const
                     {
                         using sst::filters::FilterType;
 
-                        int type = patch.scene[scene].filterunit[unit].type.val.i;
+                        int type = limit_range(patch.scene[scene].filterunit[unit].type.val.i, 0,
+                                               n_surge_filter_types - 1);
                         const auto fType = (FilterType)type;
-                        if (i >= sst::filters::fut_subcount[type])
+                        if (i < 0 || i >= sst::filters::fut_subcount[type])
                         {
                             txt = "None";
                         }
@@ -3806,12 +4036,14 @@ std::string Parameter::get_display(bool external, float ef) const
                             case FilterType::fut_none:
                             case FilterType::fut_lp12:
                             case FilterType::fut_lp24:
-                            case FilterType::fut_bp12:
                             case FilterType::fut_bp24:
                             case FilterType::fut_hp12:
                             case FilterType::fut_hp24:
                             case FilterType::fut_SNH:
                                 txt = sst::filters::fut_def_subtypes[i];
+                                break;
+                            case FilterType::fut_bp12:
+                                txt = sst::filters::fut_bp12_subtypes[i];
                                 break;
                             case FilterType::fut_tripole:
                                 // "i & 3" selects the lower two bits that represent the filter mode
@@ -3820,6 +4052,18 @@ std::string Parameter::get_display(bool external, float ef) const
                                 txt = fmt::format(
                                     "{:s}, {:s}", sst::filters::fut_tripole_subtypes[i & 3],
                                     sst::filters::fut_tripole_output_stage[(i >> 2) & 3]);
+                                break;
+                            case FilterType::fut_cytomic_svf:
+                                return sst::filters::fut_cytomic_subtypes[i];
+                            case FilterType::fut_obxd_xpander:
+                                return sst::filters::fut_obxd_xpander_subtypes[i];
+                            case FilterType::fut_cytomic_cascade_lp:
+                            case FilterType::fut_cytomic_cascade_hp:
+                            case FilterType::fut_cytomic_cascade_bp:
+                            case FilterType::fut_cytomic_cascade_n:
+                            case FilterType::fut_cytomic_cascade_pk:
+                            case FilterType::fut_cytomic_cascade_ap:
+                                txt = sst::filters::fut_cytomic_cascade_subtypes[i];
                                 break;
                             case FilterType::num_filter_types:
                                 txt = "ERROR";
@@ -3919,7 +4163,13 @@ std::string Parameter::get_display(bool external, float ef) const
             case 7:
                 txt = fmt::format("Wave {:d} (TX {:d})", i + 1, i + 1);
                 break;
-            case 28: // only hit in ringmod_sineoscmode
+            case 28:
+            case 29:
+            case 30:
+            case 31:
+                txt = fmt::format("Wave {:d} (Legacy TX {:d})", i + 1, (i - 27) * 2);
+                break;
+            case 32: // only hit in ringmod_sineoscmode
                 txt = "Audio In";
                 break;
             default:
@@ -3936,7 +4186,7 @@ std::string Parameter::get_display(bool external, float ef) const
             txt = fmt::format("{:d} bands", i);
             break;
         case ct_distortion_waveshape:
-            txt = sst::waveshapers::wst_names[(int)FXWaveShapers[i]];
+            txt = sst::waveshapers::wst_names[(int)FXWaveShapers[limit_range(i, 0, n_fxws - 1)]];
             break;
         case ct_mscodec:
             switch (i)
@@ -4012,6 +4262,34 @@ std::string Parameter::get_display(bool external, float ef) const
             }
         }
         break;
+        case ct_fxlfowave_extended:
+        {
+            switch (i)
+            {
+            case 0:
+                txt = "Sine";
+                break;
+            case 1:
+                txt = "Triangle";
+                break;
+            case 2:
+                txt = "Ramp";
+                break;
+            case 3:
+                txt = "Saw";
+                break;
+            case 4:
+                txt = "Square";
+                break;
+            case 5:
+                txt = "Noise";
+                break;
+            case 6:
+                txt = "Sample & Hold";
+                break;
+            }
+        }
+        break;
         case ct_stringosc_excitation_model:
         {
             extern std::string stringosc_excitation_name(int);
@@ -4033,8 +4311,12 @@ std::string Parameter::get_display(bool external, float ef) const
         break;
         case ct_ensemble_stages:
         {
+#if defined(_M_ARM64EC)
+            txt = "name";
+#else
             extern std::string ensemble_stage_name(int);
             txt = ensemble_stage_name(i);
+#endif
         }
         break;
         case ct_reson_mode:
@@ -4316,6 +4598,7 @@ bool Parameter::can_be_nondestructively_modulated() const
     case ct_bool_retrigger:
     case ct_osctype:
     case ct_osccount:
+    case ct_osccount_or_playcount:
     case ct_pitch_octave:
     case ct_wt2window:
     case ct_ringmod_sineoscmode:
@@ -4377,6 +4660,7 @@ bool Parameter::can_setvalue_from_string() const
     case ct_fmratio:
     case ct_float_toggle:
     case ct_syncpitch:
+    case ct_syncpitch_deformable:
     case ct_amplitude:
     case ct_amplitude_clipper:
     case ct_amplitude_ringmod:
@@ -4414,6 +4698,7 @@ bool Parameter::can_setvalue_from_string() const
     case ct_envtime_deformable:
     case ct_envtime_deactivatable:
     case ct_envtime_linkable_delay:
+    case ct_envtime_delay_line_mode:
     case ct_envtime_lfodecay:
     case ct_delaymodtime:
     case ct_reverbtime:
@@ -4430,6 +4715,7 @@ bool Parameter::can_setvalue_from_string() const
     case ct_oscspread_bipolar:
     case ct_countedset_percent:
     case ct_countedset_percent_extendable:
+    case ct_countedset_percent_extendable_wtdeform:
     case ct_flangerpitch:
     case ct_flangervoices:
     case ct_flangerspacing:
@@ -4462,6 +4748,9 @@ bool Parameter::can_setvalue_from_string() const
     case ct_tape_speed:
     case ct_spring_decay:
     case ct_bonsai_bass_boost:
+    case ct_floaty_warp_time:
+    case ct_floaty_delay_time:
+    case ct_floaty_delay_playrate:
     {
         return true;
     }
@@ -4537,9 +4826,11 @@ bool Parameter::set_value_from_string(const std::string &s, std::string &errMsg)
 bool Parameter::set_value_from_string_onto(const std::string &s, pdata &ontoThis,
                                            std::string &errMsg)
 {
-    if (basicBlocksParamMetaData.has_value() && basicBlocksParamMetaData->supportsStringConversion)
+    const auto *bbpmd = basicBlocksParamMetaData;
+
+    if (bbpmd && bbpmd->supportsStringConversion)
     {
-        auto res = basicBlocksParamMetaData->valueFromString(s, errMsg);
+        auto res = bbpmd->valueFromString(s, errMsg);
         if (res.has_value())
         {
             switch (valtype)
@@ -4610,7 +4901,7 @@ bool Parameter::set_value_from_string_onto(const std::string &s, pdata &ontoThis
                     ++strip;
                 }
 
-                ni = (std::atof(strip) * 8) - 1;
+                ni = (clocalestr_to_double(strip) * 8) - 1;
                 factor = 8;
                 offset = 1;
 
@@ -4634,7 +4925,7 @@ bool Parameter::set_value_from_string_onto(const std::string &s, pdata &ontoThis
         }
         case ct_pbdepth:
         {
-            if (extend_range && s.find("/") != std::string::npos)
+            if (extend_range && s.find('/') != std::string::npos)
             {
                 if (!supports_tuning_value_from_string(s, errMsg))
                     return false;
@@ -4654,20 +4945,18 @@ bool Parameter::set_value_from_string_onto(const std::string &s, pdata &ontoThis
             }
             else if (extend_range)
             {
-                try
+                bool parsed{false};
+                auto sv = clocalestr_to_double(s.c_str(), &parsed);
+
+                if (parsed)
                 {
-                    ni = std::round(std::stof(s) * 100);
+                    ni = std::round(sv * 100);
                     factor = 100;
                 }
-                catch (const std::invalid_argument &)
+                else
                 {
                     // set value of ni out of range on invalid input
                     ni = val_min.i - 1;
-                }
-                catch (const std::out_of_range &)
-                {
-                    // likewise for out of range input
-                    ni = val_min.i - 2;
                 }
             }
         }
@@ -4739,7 +5028,7 @@ bool Parameter::set_value_from_string_onto(const std::string &s, pdata &ontoThis
         return true;
     }
 
-    auto nv = std::atof(s.c_str());
+    auto nv = clocalestr_to_double(s.c_str());
 
     switch (displayType)
     {
@@ -4764,10 +5053,37 @@ bool Parameter::set_value_from_string_onto(const std::string &s, pdata &ontoThis
     }
     case LinearWithScale:
     {
-        if (displayInfo.customFeatures & ParamDisplayFeatures::kAllowsTuningFractionTypein)
+        if (displayInfo.customFeatures & ParamDisplayFeatures::kAllowsLinearFractionTypein)
         {
             // Check for a fraction
-            if (s.find("/") != std::string::npos)
+            if (s.find('/') != std::string::npos)
+            {
+                auto slashPos = s.find('/');
+                float nom, den;
+
+                if (slashPos == std::string::npos)
+                {
+                    nom = atoll(s.c_str());
+                    den = 1;
+                }
+                else
+                {
+                    nom = atoll(s.substr(0, slashPos).c_str());
+                    den = atoll(s.substr(slashPos + 1).c_str());
+                }
+
+                if (nom == 0 || den == 0)
+                {
+                    return false;
+                }
+
+                nv = nom / den;
+            }
+        }
+        else if (displayInfo.customFeatures & ParamDisplayFeatures::kAllowsTuningFractionTypein)
+        {
+            // Check for a fraction
+            if (s.find('/') != std::string::npos)
             {
                 if (!supports_tuning_value_from_string(s, errMsg))
                     return false;
@@ -4831,7 +5147,7 @@ bool Parameter::set_value_from_string_onto(const std::string &s, pdata &ontoThis
 
             if (std::regex_search(s, m, r))
             {
-                nv = std::atof(m[1].str().c_str()) * .001f;
+                nv = clocalestr_to_double(m[1].str().c_str()) * .001f;
             }
         }
 
@@ -4970,10 +5286,10 @@ bool Parameter::set_value_from_string_onto(const std::string &s, pdata &ontoThis
             // OK so do we contain a /?
             const char *slp;
 
-            if ((slp = strstr(strip, "/")) != nullptr)
+            if ((slp = strchr(strip, '/')) != nullptr)
             {
-                float num = std::atof(strip);
-                float den = std::atof(slp + 1);
+                float num = clocalestr_to_double(strip);
+                float den = clocalestr_to_double(slp + 1);
 
                 if (den == 0)
                 {
@@ -4986,7 +5302,7 @@ bool Parameter::set_value_from_string_onto(const std::string &s, pdata &ontoThis
             }
             else
             {
-                nv = std::atof(strip);
+                nv = clocalestr_to_double(strip);
             }
 
             if (extend_range)
@@ -5045,13 +5361,15 @@ bool Parameter::set_value_from_string_onto(const std::string &s, pdata &ontoThis
 float Parameter::calculate_modulation_value_from_string(const std::string &s, std::string &errMsg,
                                                         bool &valid)
 {
-    if (basicBlocksParamMetaData.has_value() && basicBlocksParamMetaData->supportsStringConversion)
+    const auto *bbpmd = basicBlocksParamMetaData;
+
+    if (bbpmd && bbpmd->supportsStringConversion)
     {
-        auto res = basicBlocksParamMetaData->modulationNaturalFromString(s, val.f, errMsg);
+        auto res = bbpmd->modulationNaturalFromString(s, val.f, errMsg);
         if (res.has_value())
         {
             valid = true;
-            return (*res) / (basicBlocksParamMetaData->maxVal - basicBlocksParamMetaData->minVal);
+            return (*res) / (bbpmd->maxVal - bbpmd->minVal);
         }
         else
         {
@@ -5062,7 +5380,7 @@ float Parameter::calculate_modulation_value_from_string(const std::string &s, st
     errMsg = "Input is out of bounds!";
     valid = true;
 
-    float mv = std::atof(s.c_str());
+    float mv = clocalestr_to_double(s.c_str());
 
     switch (displayType)
     {
@@ -5071,10 +5389,37 @@ float Parameter::calculate_modulation_value_from_string(const std::string &s, st
     case DelegatedToFormatter:
     case LinearWithScale:
     {
-        if (displayInfo.customFeatures & ParamDisplayFeatures::kAllowsTuningFractionTypein)
+        if (displayInfo.customFeatures & ParamDisplayFeatures::kAllowsLinearFractionTypein)
         {
             // Check for a fraction
-            if (s.find("/") != std::string::npos)
+            if (s.find('/') != std::string::npos)
+            {
+                auto slashPos = s.find('/');
+                float nom, den;
+
+                if (slashPos == std::string::npos)
+                {
+                    nom = atoll(s.c_str());
+                    den = 1;
+                }
+                else
+                {
+                    nom = atoll(s.substr(0, slashPos).c_str());
+                    den = atoll(s.substr(slashPos + 1).c_str());
+                }
+
+                if (nom == 0 || den == 0)
+                {
+                    return false;
+                }
+
+                mv = nom / den;
+            }
+        }
+        else if (displayInfo.customFeatures & ParamDisplayFeatures::kAllowsTuningFractionTypein)
+        {
+            // Check for a fraction
+            if (s.find('/') != std::string::npos)
             {
                 if (!supports_tuning_value_from_string(s, errMsg))
                     return false;
@@ -5168,7 +5513,7 @@ float Parameter::calculate_modulation_value_from_string(const std::string &s, st
         {
             if (s[0] == 'N' || s[0] == 'C' || s[0] == 'n' || s[0] == 'c')
             {
-                auto mv = (float)std::atof(s.c_str() + 1);
+                auto mv = (float)clocalestr_to_double(s.c_str() + 1);
 
                 if (s[0] == 'C' || s[0] == 'c')
                 {
@@ -5284,7 +5629,7 @@ float Parameter::calculate_modulation_value_from_string(const std::string &s, st
 
         auto av = amp_to_db(val.f);
 
-        auto d = (float)std::atof(s.c_str());
+        auto d = (float)clocalestr_to_double(s.c_str());
         auto mv = powf(2.0, (d / 18.0 + av / 18.0)) - val.f;
         auto range = (get_extended(val_max.f) - get_extended(val_min.f));
         auto rmv = mv / range;
@@ -5356,7 +5701,7 @@ float Parameter::calculate_modulation_value_from_string(const std::string &s, st
 
         if (absolute)
         {
-            auto dfreq = std::atof(q.c_str());
+            auto dfreq = clocalestr_to_double(q.c_str());
             float bpv = (val.f - 16.0) / 16.0;
             float mul = 69;
             float note = 69 + mul * bpv;
@@ -5389,10 +5734,10 @@ float Parameter::calculate_modulation_value_from_string(const std::string &s, st
             // OK so do we contain a /?
             const char *slp;
 
-            if ((slp = strstr(strip, "/")) != nullptr)
+            if ((slp = strchr(strip, '/')) != nullptr)
             {
-                float num = std::atof(strip);
-                float den = std::atof(slp + 1);
+                float num = clocalestr_to_double(strip);
+                float den = clocalestr_to_double(slp + 1);
 
                 if (den == 0)
                 {
@@ -5407,7 +5752,7 @@ float Parameter::calculate_modulation_value_from_string(const std::string &s, st
             }
             else
             {
-                mv = std::atof(strip);
+                mv = clocalestr_to_double(strip);
             }
 
             // Normalized value
@@ -5424,7 +5769,8 @@ float Parameter::calculate_modulation_value_from_string(const std::string &s, st
             return res / 32;
         }
 
-        auto mv = (float)std::atof(q.c_str()) / (get_extended(val_max.f) - get_extended(val_min.f));
+        auto mv = (float)clocalestr_to_double(q.c_str()) /
+                  (get_extended(val_max.f) - get_extended(val_min.f));
 
         if (mv < -1 || mv > 1)
         {
@@ -5436,7 +5782,8 @@ float Parameter::calculate_modulation_value_from_string(const std::string &s, st
     default:
     {
         // This works in all the linear cases so we need to handle fewer above than we'd think
-        auto mv = (float)std::atof(s.c_str()) / (get_extended(val_max.f) - get_extended(val_min.f));
+        auto mv = (float)clocalestr_to_double(s.c_str()) /
+                  (get_extended(val_max.f) - get_extended(val_min.f));
 
         if (mv < -1 || mv > 1)
         {
@@ -5478,4 +5825,4 @@ bool Parameter::supports_tuning_value_from_string(const std::string &s, std::str
     return true;
 }
 
-std::atomic<bool> parameterNameUpdated(false);
+std::atomic<bool> parameterInfoUpdated(false);

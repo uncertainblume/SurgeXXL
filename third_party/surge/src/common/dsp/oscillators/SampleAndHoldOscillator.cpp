@@ -52,8 +52,8 @@ void SampleAndHoldOscillator::init(float pitch, bool is_display, bool nonzero_in
 {
     assert(storage);
     first_run = true;
-    osc_out = _mm_set1_ps(0.f);
-    osc_outR = _mm_set1_ps(0.f);
+    osc_out = SIMD_MM(set1_ps)(0.f);
+    osc_outR = SIMD_MM(set1_ps)(0.f);
     bufpos = 0;
     dc = 0;
 
@@ -76,19 +76,14 @@ void SampleAndHoldOscillator::init(float pitch, bool is_display, bool nonzero_in
     if (is_display)
     {
         n_unison = 1;
-
-        auto gen = std::minstd_rand(2);
-        std::uniform_real_distribution<float> distro(-1.f, 1.f);
-        urng = std::bind(distro, gen);
+        rng = std::minstd_rand(2);
     }
     else
     {
-        std::uniform_real_distribution<float> distro(-1.f, 1.f);
 #ifdef STORAGE_USES_INDEPENDENT_RNG
-        urng = std::bind(distro, storage->rngGen.g);
+        rng = storage->rngGen.g;
 #else
-        std::minstd_rand gen(std::rand());
-        urng = std::bind(distro, gen);
+        rng = std::minstd_rand(std::rand());
 #endif
     }
     prepare_unison(n_unison);
@@ -102,6 +97,8 @@ void SampleAndHoldOscillator::init(float pitch, bool is_display, bool nonzero_in
     this->pitch = pitch;
     update_lagvals<true>();
 
+    seed_start_phase = !(oscdata->retrigger.val.b || is_display);
+
     int i;
     for (i = 0; i < n_unison; i++)
     {
@@ -109,21 +106,34 @@ void SampleAndHoldOscillator::init(float pitch, bool is_display, bool nonzero_in
         {
             oscstate[i] = 0;
             syncstate[i] = 0;
+            last_level[i] = 0.0;
+            start_level[i] = 0.f;
+            pwidth[i] = limit_range(l_pw.v, 0.001, 0.999);
         }
         else
         {
-            double drand = (double)storage->rand_01();
-            double detune = oscdata->p[shn_unison_detune].get_extended(localcopy[id_detune].f) *
-                            (detune_bias * float(i) + detune_offset);
-            double st = drand * storage->note_to_pitch_tuningctr(detune) * 0.5;
-            drand = (double)storage->rand_01();
-            double ot = drand * storage->note_to_pitch_tuningctr(detune);
-            oscstate[i] = st;
-            syncstate[i] = st;
+            /*
+            ** Start partway through a held value rather than delaying the first step by a
+            ** random amount, which is what seeding oscstate does and is the bug in #7570.
+            **
+            ** Unlike the Classic oscillator there is no level to reconstruct: the held
+            ** value is random by construction, so any draw from the same range is as
+            ** correct as any other. Draw a phase and a level here, and let the first
+            ** ::process_block place the voice, once prepare_block has the periods.
+            **
+            ** Two draws per voice, matching the previous code, which also drew twice and
+            ** discarded the second - so the rest of the random sequence is unchanged.
+            */
+            start_phase[i] = storage->rand_01();
+            start_level[i] = storage->rand_01() - 0.5f;
+
+            // placeholders until the first ::process_block replaces them
+            oscstate[i] = 0;
+            syncstate[i] = 0;
+            last_level[i] = 0.0;
+            pwidth[i] = limit_range(l_pw.v, 0.001, 0.999);
         }
         state[i] = 0;
-        last_level[i] = 0.0;
-        pwidth[i] = limit_range(l_pw.v, 0.001, 0.999);
         driftLFO[i].init(nonzero_init_drift);
     }
 
@@ -146,7 +156,7 @@ void SampleAndHoldOscillator::init_ctrltypes()
     oscdata->p[shn_highcut].set_name("High Cut");
     oscdata->p[shn_highcut].set_type(ct_freq_audible_deactivatable_lp);
     oscdata->p[shn_sync].set_name("Sync");
-    oscdata->p[shn_sync].set_type(ct_syncpitch);
+    oscdata->p[shn_sync].set_type(ct_syncpitch_deformable);
     oscdata->p[shn_unison_detune].set_name("Unison Detune");
     oscdata->p[shn_unison_detune].set_type(ct_oscspread);
     oscdata->p[shn_unison_voices].set_name("Unison Voices");
@@ -167,54 +177,96 @@ void SampleAndHoldOscillator::init_default_values()
     oscdata->p[shn_highcut].deactivated = true;
 
     oscdata->p[shn_sync].val.f = 0.f;
+    oscdata->p[shn_sync].deform_type = 1; // Economy Mode on
 
     oscdata->p[shn_unison_detune].val.f = 0.1f;
     oscdata->p[shn_unison_voices].val.i = 1;
 }
 
+void SampleAndHoldOscillator::prepare_block()
+{
+    economy = oscdata->p[shn_sync].deform_type != 0;
+
+    const bool absolute = oscdata->p[shn_unison_detune].absolute;
+    const float spread =
+        n_unison > 1 ? oscdata->p[shn_unison_detune].get_extended(localcopy[id_detune].f) : 0.f;
+    // Economy Mode: no voice runs more than four impulses per oversampled sample. Past that point
+    // every extra impulse only lowers the in-band level (3 dB per octave), so the level drop is
+    // applied directly instead of being paid for in convolutions
+    const float tmin = 0.5f * pitchmult;
+
+    for (int v = 0; v < n_unison; v++)
+    {
+        float detune = drift * driftLFO[v].val();
+        if (n_unison > 1)
+            detune += spread * (detune_bias * float(v) + detune_offset);
+
+        float t, tm;
+
+        if (absolute)
+        {
+            // see the comment in ClassicOscillator in the absolute branch
+            const double ad =
+                detune * storage->note_to_pitch_inv_ignoring_tuning(pitch) * 16 / 0.9443;
+
+            tm = storage->note_to_pitch_inv_ignoring_tuning((float)ad) * 2;
+            t = storage->note_to_pitch_inv_ignoring_tuning((float)(ad + l_sync.v));
+
+            if (t < 0.01)
+                t = 0.01;
+        }
+        else
+        {
+            tm = storage->note_to_pitch_inv_tuningctr(detune) * 2;
+            t = storage->note_to_pitch_inv_tuningctr(detune + l_sync.v);
+        }
+
+        float lc = 1.f;
+
+        if (economy && t < tmin)
+        {
+            lc = sqrt(t / tmin);
+            t = tmin;
+        }
+
+        tFollower[v] = t;
+        tLeader[v] = tm;
+        levelComp[v] = lc;
+    }
+
+    wfBase = l_shape.v * 0.8;
+    oneMinusWfAbs = 1 - fabs(wfBase);
+    rcpOneMinusWfAbs = mech::rcp(oneMinusWfAbs);
+    pwTarget = l_pw.v;
+    p24pmi = (float)(1 << 24) * pitchmult_inv;
+}
+
 void SampleAndHoldOscillator::convolute(int voice, bool FM, bool stereo)
 {
-    float detune = drift * driftLFO[voice].val();
-    if (n_unison > 1)
-        detune += oscdata->p[shn_unison_detune].get_extended(localcopy[id_detune].f) *
-                  (detune_bias * float(voice) + detune_offset);
-
-    float sub = l_sub.v;
-
-    const float p24 = (1 << 24);
     float invertcorrelation = 1.f;
     unsigned int ipos;
 
     if (syncstate[voice] < oscstate[voice])
     {
         if (FM)
-            ipos = (unsigned int)(p24 * (syncstate[voice] * pitchmult_inv * FMmul_inv));
+            ipos = (unsigned int)(p24pmi * syncstate[voice] * FMmul_inv);
         else
-            ipos = (unsigned int)(p24 * (syncstate[voice] * pitchmult_inv));
-
-        float t;
-
-        if (!oscdata->p[shn_unison_detune].absolute)
-            t = storage->note_to_pitch_inv_tuningctr(detune) * 2;
-        else
-            t = storage->note_to_pitch_inv_ignoring_tuning(
-                    detune * storage->note_to_pitch_inv_ignoring_tuning(pitch) * 16 / 0.9443) *
-                2;
+            ipos = (unsigned int)(p24pmi * syncstate[voice]);
 
         if (state[voice] == 1)
             invertcorrelation = -1.f;
 
         state[voice] = 0;
         oscstate[voice] = syncstate[voice];
-        syncstate[voice] += t;
+        syncstate[voice] += tLeader[voice];
         syncstate[voice] = max(0.f, syncstate[voice]);
     }
     else
     {
         if (FM)
-            ipos = (unsigned int)((float)p24 * (oscstate[voice] * pitchmult_inv * FMmul_inv));
+            ipos = (unsigned int)(p24pmi * oscstate[voice] * FMmul_inv);
         else
-            ipos = (unsigned int)((float)p24 * (oscstate[voice] * pitchmult_inv));
+            ipos = (unsigned int)(p24pmi * oscstate[voice]);
     }
 
     unsigned int delay;
@@ -226,38 +278,27 @@ void SampleAndHoldOscillator::convolute(int voice, bool FM, bool stereo)
 
     unsigned int m = ((ipos >> 16) & 0xff) * (FIRipol_N << 1);
     unsigned int lipolui16 = (ipos & 0xffff);
-    __m128 lipol128 = _mm_cvtsi32_ss(lipol128, lipolui16);
-    lipol128 = _mm_shuffle_ps(lipol128, lipol128, _MM_SHUFFLE(0, 0, 0, 0));
+    auto lipol128 = SIMD_MM(setzero_ps)();
+    lipol128 = SIMD_MM(cvtsi32_ss)(lipol128, lipolui16);
+    lipol128 = SIMD_MM(shuffle_ps)(lipol128, lipol128, SIMD_MM_SHUFFLE(0, 0, 0, 0));
 
     int k;
-    const float s = 0.99952f;
-    // add time until next statechange
-    float t;
-    if (oscdata->p[shn_unison_detune].absolute)
-    {
-        // see the comment in ClassicOscillator in the absolute branch
-        t = storage->note_to_pitch_inv_ignoring_tuning(
-            detune * storage->note_to_pitch_inv_ignoring_tuning(pitch) * 16 / 0.9443 + l_sync.v);
-
-        if (t < 0.1)
-            t = 0.1;
-    }
-    else
-        t = storage->note_to_pitch_inv_tuningctr(detune + l_sync.v);
+    const float t = tFollower[voice];
 
     float g, gR;
 
-    float wf = l_shape.v * 0.8 * invertcorrelation;
-    float wfabs = fabs(wf);
-    float smooth = l_smooth.v;
-    float rand11 = urng();
-    float randt = rand11 * (1 - wfabs) - wf * last_level[voice];
+    float wf = wfBase * invertcorrelation;
+    float rand11 = rngDistro(rng);
+    // the correlation recursion runs on the uncompensated level
+    float randt = rand11 * oneMinusWfAbs - wf * last_level2[voice];
 
-    randt = randt * mech::rcp(1.0f - wfabs);
+    randt = randt * rcpOneMinusWfAbs;
     randt = min(0.5f, max(-0.5f, randt));
+    last_level2[voice] = randt;
+    randt *= levelComp[voice];
 
     if (state[voice] == 0)
-        pwidth[voice] = l_pw.v;
+        pwidth[voice] = pwTarget;
 
     g = randt - last_level[voice];
     last_level[voice] = randt;
@@ -271,43 +312,43 @@ void SampleAndHoldOscillator::convolute(int voice, bool FM, bool stereo)
 
     if (stereo)
     {
-        __m128 g128L = _mm_load_ss(&g);
-        g128L = _mm_shuffle_ps(g128L, g128L, _MM_SHUFFLE(0, 0, 0, 0));
-        __m128 g128R = _mm_load_ss(&gR);
-        g128R = _mm_shuffle_ps(g128R, g128R, _MM_SHUFFLE(0, 0, 0, 0));
+        auto g128L = SIMD_MM(load_ss)(&g);
+        g128L = SIMD_MM(shuffle_ps)(g128L, g128L, SIMD_MM_SHUFFLE(0, 0, 0, 0));
+        auto g128R = SIMD_MM(load_ss)(&gR);
+        g128R = SIMD_MM(shuffle_ps)(g128R, g128R, SIMD_MM_SHUFFLE(0, 0, 0, 0));
 
         for (k = 0; k < FIRipol_N; k += 4)
         {
             float *obfL = &oscbuffer[bufpos + k + delay];
             float *obfR = &oscbufferR[bufpos + k + delay];
-            __m128 obL = _mm_loadu_ps(obfL);
-            __m128 obR = _mm_loadu_ps(obfR);
-            __m128 st = _mm_load_ps(&storage->sinctable[m + k]);
-            __m128 so = _mm_load_ps(&storage->sinctable[m + k + FIRipol_N]);
-            so = _mm_mul_ps(so, lipol128);
-            st = _mm_add_ps(st, so);
-            obL = _mm_add_ps(obL, _mm_mul_ps(st, g128L));
-            _mm_storeu_ps(obfL, obL);
-            obR = _mm_add_ps(obR, _mm_mul_ps(st, g128R));
-            _mm_storeu_ps(obfR, obR);
+            auto obL = SIMD_MM(loadu_ps)(obfL);
+            auto obR = SIMD_MM(loadu_ps)(obfR);
+            auto st = SIMD_MM(load_ps)(&storage->sinctable[m + k]);
+            auto so = SIMD_MM(load_ps)(&storage->sinctable[m + k + FIRipol_N]);
+            so = SIMD_MM(mul_ps)(so, lipol128);
+            st = SIMD_MM(add_ps)(st, so);
+            obL = SIMD_MM(add_ps)(obL, SIMD_MM(mul_ps)(st, g128L));
+            SIMD_MM(storeu_ps)(obfL, obL);
+            obR = SIMD_MM(add_ps)(obR, SIMD_MM(mul_ps)(st, g128R));
+            SIMD_MM(storeu_ps)(obfR, obR);
         }
     }
     else
     {
-        __m128 g128 = _mm_load_ss(&g);
-        g128 = _mm_shuffle_ps(g128, g128, _MM_SHUFFLE(0, 0, 0, 0));
+        auto g128 = SIMD_MM(load_ss)(&g);
+        g128 = SIMD_MM(shuffle_ps)(g128, g128, SIMD_MM_SHUFFLE(0, 0, 0, 0));
 
         for (k = 0; k < FIRipol_N; k += 4)
         {
             float *obf = &oscbuffer[bufpos + k + delay];
-            __m128 ob = _mm_loadu_ps(obf);
-            __m128 st = _mm_load_ps(&storage->sinctable[m + k]);
-            __m128 so = _mm_load_ps(&storage->sinctable[m + k + FIRipol_N]);
-            so = _mm_mul_ps(so, lipol128);
-            st = _mm_add_ps(st, so);
-            st = _mm_mul_ps(st, g128);
-            ob = _mm_add_ps(ob, st);
-            _mm_storeu_ps(obf, ob);
+            auto ob = SIMD_MM(loadu_ps)(obf);
+            auto st = SIMD_MM(load_ps)(&storage->sinctable[m + k]);
+            auto so = SIMD_MM(load_ps)(&storage->sinctable[m + k + FIRipol_N]);
+            so = SIMD_MM(mul_ps)(so, lipol128);
+            st = SIMD_MM(add_ps)(st, so);
+            st = SIMD_MM(mul_ps)(st, g128);
+            ob = SIMD_MM(add_ps)(ob, st);
+            SIMD_MM(storeu_ps)(obf, ob);
         }
     }
 
@@ -379,6 +420,7 @@ void SampleAndHoldOscillator::process_block(float pitch0, float drift, bool ster
     pitchmult_inv =
         max(1.0, storage->dsamplerate_os * (1 / 8.175798915) * storage->note_to_pitch_inv(pitch));
     pitchmult = 1.f / pitchmult_inv;
+
     // This must be a real division, reciprocal-approximation is not precise enough
     int k, l;
 
@@ -390,13 +432,98 @@ void SampleAndHoldOscillator::process_block(float pitch0, float drift, bool ster
     l_sub.process();
     l_sync.process();
 
-    if (FM)
+    for (l = 0; l < n_unison; l++)
     {
-        for (l = 0; l < n_unison; l++)
+        driftLFO[l].next();
+    }
+
+    prepare_block();
+
+    /*
+    ** ::init drew a start phase and a held level for each voice. Turn them into state here,
+    ** after prepare_block, so the voice is placed using the same periods and Economy Mode
+    ** level compensation it is about to run at, and seed the shared integrator, which needs
+    ** the stereo flag that only arrives here. See #7570.
+    **
+    ** Unlike ClassicOscillator this class never cleared first_run, since nothing here
+    ** read it before, so clear it right away rather than at the end of the block.
+    */
+    if (first_run)
+    {
+        first_run = false;
+
+        float sL = 0.f, sR = 0.f;
+
+        for (int u = 0; u < n_unison; u++)
         {
-            driftLFO[l].next();
+            if (seed_start_phase)
+            {
+                const float t = tFollower[u];
+                const float pw = pwTarget;
+                float phase;
+
+                if (l_sync.v > 0)
+                {
+                    /*
+                    ** As in ClassicOscillator: with sync on, the phase is drawn over the
+                    ** leader cycle, syncstate counts down to the next leader reset, and the
+                    ** follower sits where it would be after that many of its own cycles.
+                    */
+                    const float leaderPhase = start_phase[u] * tLeader[u];
+
+                    syncstate[u] = max(0.f, tLeader[u] - leaderPhase);
+                    phase = std::fmod(leaderPhase, t);
+                }
+                else
+                {
+                    phase = start_phase[u] * t;
+                }
+
+                /*
+                ** One follower cycle is two segments: t * pw after a state 0 impulse,
+                ** then t * (1 - pw) after a state 1 impulse. oscstate is the time left in
+                ** the current segment and state is the one the next impulse starts.
+                */
+                if (phase < t * pw)
+                {
+                    oscstate[u] = t * pw - phase;
+                    state[u] = 1;
+                }
+                else
+                {
+                    oscstate[u] = max(0.f, t - phase);
+                    state[u] = 0;
+                }
+
+                if (!(l_sync.v > 0))
+                    syncstate[u] = oscstate[u];
+
+                // the correlation recursion runs on the uncompensated level, as in convolute
+                last_level2[u] = start_level[u];
+                start_level[u] *= levelComp[u];
+                last_level[u] = start_level[u];
+                pwidth[u] = pw;
+            }
+
+            float v = start_level[u] * out_attenuation;
+
+            if (stereo)
+            {
+                sL += v * panL[u];
+                sR += v * panR[u];
+            }
+            else
+            {
+                sL += v;
+            }
         }
 
+        osc_out = SIMD_MM(set1_ps)(sL);
+        osc_outR = SIMD_MM(set1_ps)(sR);
+    }
+
+    if (FM)
+    {
         for (int s = 0; s < BLOCK_SIZE_OS; s++)
         {
             float fmmul = limit_range(1.f + depth * master_osc[s], 0.1f, 1.9f);
@@ -424,8 +551,6 @@ void SampleAndHoldOscillator::process_block(float pitch0, float drift, bool ster
 
         for (l = 0; l < n_unison; l++)
         {
-            driftLFO[l].next();
-
             while ((syncstate[l] < a) || (oscstate[l] < a))
             {
                 convolute(l, false, stereo);
@@ -440,30 +565,30 @@ void SampleAndHoldOscillator::process_block(float pitch0, float drift, bool ster
     float hpfblock alignas(16)[BLOCK_SIZE_OS];
     li_hpf.store_block(hpfblock, BLOCK_SIZE_OS_QUAD);
 
-    __m128 mdc = _mm_load_ss(&dc);
-    __m128 oa = _mm_load_ss(&out_attenuation);
-    oa = _mm_mul_ss(oa, _mm_load_ss(&pitchmult));
+    auto mdc = SIMD_MM(load_ss)(&dc);
+    auto oa = SIMD_MM(load_ss)(&out_attenuation);
+    oa = SIMD_MM(mul_ss)(oa, SIMD_MM(load_ss)(&pitchmult));
 
     for (k = 0; k < BLOCK_SIZE_OS; k++)
     {
-        __m128 hpf = _mm_load_ss(&hpfblock[k]);
-        __m128 ob = _mm_load_ss(&oscbuffer[bufpos + k]);
-        __m128 a = _mm_mul_ss(osc_out, hpf);
-        ob = _mm_sub_ss(ob, _mm_mul_ss(mdc, oa));
-        osc_out = _mm_add_ss(a, ob);
+        auto hpf = SIMD_MM(load_ss)(&hpfblock[k]);
+        auto ob = SIMD_MM(load_ss)(&oscbuffer[bufpos + k]);
+        auto a = SIMD_MM(mul_ss)(osc_out, hpf);
+        ob = SIMD_MM(sub_ss)(ob, SIMD_MM(mul_ss)(mdc, oa));
+        osc_out = SIMD_MM(add_ss)(a, ob);
 
-        _mm_store_ss(&output[k], osc_out);
+        SIMD_MM(store_ss)(&output[k], osc_out);
 
         if (stereo)
         {
-            ob = _mm_load_ss(&oscbufferR[bufpos + k]);
-            a = _mm_mul_ss(osc_outR, hpf);
-            ob = _mm_sub_ss(ob, _mm_mul_ss(mdc, oa));
-            osc_outR = _mm_add_ss(a, ob);
-            _mm_store_ss(&outputR[k], osc_outR);
+            ob = SIMD_MM(load_ss)(&oscbufferR[bufpos + k]);
+            a = SIMD_MM(mul_ss)(osc_outR, hpf);
+            ob = SIMD_MM(sub_ss)(ob, SIMD_MM(mul_ss)(mdc, oa));
+            osc_outR = SIMD_MM(add_ss)(a, ob);
+            SIMD_MM(store_ss)(&outputR[k], osc_outR);
         }
     }
-    _mm_store_ss(&dc, mdc);
+    SIMD_MM(store_ss)(&dc, mdc);
 
     mech::clear_block<BLOCK_SIZE_OS>(&oscbuffer[bufpos]);
     if (stereo)
@@ -477,18 +602,18 @@ void SampleAndHoldOscillator::process_block(float pitch0, float drift, bool ster
 
     if (!bufpos) // only needed if the new bufpos == 0
     {
-        __m128 overlap[FIRipol_N >> 2], overlapR[FIRipol_N >> 2];
-        const __m128 zero = _mm_setzero_ps();
+        SIMD_M128 overlap[FIRipol_N >> 2], overlapR[FIRipol_N >> 2];
+        const auto zero = SIMD_MM(setzero_ps)();
         for (k = 0; k < (FIRipol_N); k += 4)
         {
-            overlap[k >> 2] = _mm_load_ps(&oscbuffer[OB_LENGTH + k]);
-            _mm_store_ps(&oscbuffer[k], overlap[k >> 2]);
-            _mm_store_ps(&oscbuffer[OB_LENGTH + k], zero);
+            overlap[k >> 2] = SIMD_MM(load_ps)(&oscbuffer[OB_LENGTH + k]);
+            SIMD_MM(store_ps)(&oscbuffer[k], overlap[k >> 2]);
+            SIMD_MM(store_ps)(&oscbuffer[OB_LENGTH + k], zero);
             if (stereo)
             {
-                overlapR[k >> 2] = _mm_load_ps(&oscbufferR[OB_LENGTH + k]);
-                _mm_store_ps(&oscbufferR[k], overlapR[k >> 2]);
-                _mm_store_ps(&oscbufferR[OB_LENGTH + k], zero);
+                overlapR[k >> 2] = SIMD_MM(load_ps)(&oscbufferR[OB_LENGTH + k]);
+                SIMD_MM(store_ps)(&oscbufferR[k], overlapR[k >> 2]);
+                SIMD_MM(store_ps)(&oscbufferR[OB_LENGTH + k], zero);
             }
         }
     }
@@ -505,5 +630,11 @@ void SampleAndHoldOscillator::handleStreamingMismatches(int streamingRevision,
         oscdata->p[shn_lowcut].deactivated = true;
         oscdata->p[shn_highcut].val.f = oscdata->p[shn_highcut].val_max.f; // high cut at the top
         oscdata->p[shn_sync].deactivated = true;
+    }
+
+    // Economy Mode arrived while revision 31 was current, so older patches load with it off
+    if (streamingRevision < 31)
+    {
+        oscdata->p[shn_sync].deform_type = 0;
     }
 }

@@ -19,11 +19,16 @@
  * All source for Surge XT is available at
  * https://github.com/surge-synthesizer/surge
  */
+
+#if !defined(_M_ARM64EC)
 #include "BBDEnsembleEffect.h"
+#endif
+
 #include "BonsaiEffect.h"
 #include "ChorusEffectImpl.h"
 #include "CombulatorEffect.h"
 #include "ConditionerEffect.h"
+/* SurgeXXL: no Convolution (its long blocks of work would cut the audio on an MPC) */
 #include "DistortionEffect.h"
 #include "DelayEffect.h"
 #include "FlangerEffect.h"
@@ -49,6 +54,7 @@
 #include "chowdsp/TapeEffect.h"
 #include "DebugHelpers.h"
 #include "AudioInputEffect.h"
+#include "FloatyDelayEffect.h"
 
 using namespace std;
 
@@ -103,7 +109,11 @@ Effect *spawn_effect(int id, SurgeStorage *storage, FxStorage *fxdata, pdata *pd
     case fxt_tape:
         return new chowdsp::TapeEffect(storage, fxdata, pd);
     case fxt_ensemble:
+#if defined(_M_ARM64EC)
+        return nullptr;
+#else
         return new BBDEnsembleEffect(storage, fxdata, pd);
+#endif
     case fxt_treemonster:
         return new TreemonsterEffect(storage, fxdata, pd);
     case fxt_waveshaper:
@@ -114,6 +124,9 @@ Effect *spawn_effect(int id, SurgeStorage *storage, FxStorage *fxdata, pdata *pd
         return new BonsaiEffect(storage, fxdata, pd);
     case fxt_audio_input:
         return new AudioInputEffect(storage, fxdata, pd);
+    case fxt_floaty_delay:
+        return new FloatyDelayEffect(storage, fxdata, pd);
+
     default:
         return 0;
     };
@@ -159,6 +172,7 @@ void Effect::init_ctrltypes()
     for (int j = 0; j < n_fx_params; j++)
     {
         fxdata->p[j].modulateable = true;
+        fxdata->p[j].expensive_to_change = false;
         fxdata->p[j].set_type(ct_none);
     }
 }

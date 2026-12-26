@@ -21,31 +21,14 @@
  */
 
 #include "WindowOscillator.h"
+#include "WavetableOscillator.h"
 #include "DSPUtils.h"
 
+#include <bit>
 #include <cstdint>
 #include "DebugHelpers.h"
 
-#ifdef _WIN32
-#include <intrin.h>
-#else
-namespace
-{
-inline bool _BitScanReverse(unsigned long *result, unsigned long bits)
-{
-    *result = __builtin_ctz(bits);
-    return true;
-}
-} // anonymous namespace
-#endif
-int Float2Int(float x)
-{
-#ifdef ARM_NEON
-    return int(x + 0.5f);
-#else
-    return _mm_cvt_ss2si(_mm_load_ss(&x));
-#endif
-}
+int Float2Int(float x) { return int(x + 0.5f); }
 WindowOscillator::WindowOscillator(SurgeStorage *storage, OscillatorStorage *oscdata,
                                    pdata *localcopy)
     : Oscillator(storage, oscdata, localcopy), lp(storage), hp(storage)
@@ -70,6 +53,26 @@ void WindowOscillator::init(float pitch, bool is_display, bool nonzero_init_drif
     update_lagvals<true>();
 
     NumUnison = limit_range(oscdata->p[win_unison_voices].val.i, 1, MAX_UNISON - 1);
+
+    const bool isSample = (oscdata->wt.flags & wtf_is_sample) != 0;
+
+    int playcount = 1;
+
+    if (isSample)
+    {
+        if (oscdata->p[win_unison_voices].deform_type == WavetableOscillator::SAMPLE_PLAY_COUNT)
+        {
+            // The parameter, not NumUnison, which this oscillator clamps to MAX_UNISON - 1
+            playcount = limit_range(oscdata->p[win_unison_voices].val.i, 1, MAX_UNISON);
+            NumUnison = 1;
+        }
+
+        // An explicit loop flag overrides the count rather than adding to it
+        if (oscdata->wt.flags & wtf_loop_sample)
+        {
+            playcount = WavetableOscillator::infinite_sampleloop;
+        }
+    }
 
     if (is_display)
     {
@@ -136,6 +139,22 @@ void WindowOscillator::init(float pitch, bool is_display, bool nonzero_init_drif
         }
     }
 
+    // Morph is the start point offset, seeded a frame low for the first advance to cancel
+    int startFrame = 0;
+    const int frames = oscdata->wt.SourceFrameCount();
+
+    if (isSample && frames > 0)
+    {
+        startFrame = limit_range((int)((float)frames * l_morph.v), 0, frames - 1);
+    }
+
+    for (int i = 0; i < MAX_UNISON; i++)
+    {
+        Window.Frame[i] = startFrame - 1;
+        Window.SampleLoop[i] = playcount;
+        Window.Done[i] = false;
+    }
+
     hp.coeff_instantize();
     lp.coeff_instantize();
 
@@ -163,8 +182,11 @@ void WindowOscillator::init_ctrltypes()
 
     oscdata->p[win_unison_detune].set_name("Unison Detune");
     oscdata->p[win_unison_detune].set_type(ct_oscspread);
+    oscdata->p[win_unison_detune].dynamicDeactivation = &Surge::Oscillator::sampleUnisonDetuneDeact;
+    oscdata->p[win_unison_detune].dynamicName = &Surge::Oscillator::sampleUnisonDynamicName;
     oscdata->p[win_unison_voices].set_name("Unison Voices");
-    oscdata->p[win_unison_voices].set_type(ct_osccount);
+    oscdata->p[win_unison_voices].set_type(ct_osccount_or_playcount);
+    oscdata->p[win_unison_voices].dynamicName = &Surge::Oscillator::sampleUnisonDynamicName;
 }
 
 void WindowOscillator::init_default_values()
@@ -188,13 +210,89 @@ void WindowOscillator::init_default_values()
 inline unsigned int BigMULr16(unsigned int a, unsigned int b)
 {
     // 64-bit unsigned multiply with right shift by 16 bits
-#ifdef _MSC_VER
-    const auto c{__emulu(a, b)};
-#else
     const auto c{std::uint64_t{a} * std::uint64_t{b}};
-#endif
     return c >> 16u;
 }
+
+void WindowOscillator::processSamplesForDisplay(float *samples, int size, bool real)
+{
+    if (!real)
+    {
+
+        // formant
+
+        float formant = oscdata->p[win_formant].val.f;
+        float newSamples[64];
+
+        float mult = pow(2.f, formant / 12.f);
+
+        for (int i = 0; i < size; i++)
+        {
+            float pos = (float)i * mult;
+            int from = (int)(pos);
+
+            float proc = pos - (float)from;
+            from = from % (size);
+            int to = (from + 1) % size;
+            newSamples[i] = samples[from] * (1.f - proc) + samples[to] * proc;
+        }
+
+        int window = limit_range(oscdata->p[win_window].val.i, 0, 8);
+        int windowSize = storage->WindowWT.size;
+
+        for (int i = 0; i < size; i++)
+        {
+            samples[i] = newSamples[i];
+        }
+
+        // apply window
+
+        for (int i = 0; i < size; i++)
+        {
+            float windowPos = ((float)i / (float)size); // correct
+            windowPos *= (float)windowSize;
+            float v = storage->WindowWT.TableI16WeakPointers[0][window][(int)windowPos];
+            samples[i] = samples[i] * v * 0.00006103515625; // there is most likely a better way
+            //  of doing this ( divide by 2pow13)
+        }
+
+        // filters
+
+        for (int k = 0; k < size; k += BLOCK_SIZE)
+        {
+            float blockSamples[BLOCK_SIZE];
+
+            for (int i = 0; i < BLOCK_SIZE; i++)
+            {
+                int s = i + k;
+                blockSamples[i] = s < size ? samples[s] : 0;
+            }
+
+            if (!oscdata->p[win_lowcut].deactivated)
+                hp.process_block(blockSamples, samples);
+            if (!oscdata->p[win_highcut].deactivated)
+                lp.process_block(blockSamples, samples);
+
+            for (int i = 0; i < BLOCK_SIZE; i++)
+            {
+                int s = i + k;
+                if (s < size)
+                {
+                    samples[s] = blockSamples[i];
+                }
+            }
+        }
+    }
+    else
+    {
+
+        // todo populate samples with process_block()
+        for (int i = 0; i < size; i++)
+        {
+            samples[i] = 0;
+        }
+    }
+};
 
 template <bool FM, bool Full16> void WindowOscillator::ProcessWindowOscs(bool stereo)
 {
@@ -210,9 +308,15 @@ template <bool FM, bool Full16> void WindowOscillator::ProcessWindowOscs(bool st
     float frac = oscdata->wt.n_tables * l_morph.v;
     float FTable = limit_range(frac - Table, 0.f, 1.f);
 
-    if (!oscdata->p[win_morph].extend_range)
+    const bool isSample = (oscdata->wt.flags & wtf_is_sample) != 0;
+
+    // Re-derived per block, since the table can be re-sliced under a sounding voice
+    const int lastFrame =
+        std::max(std::min(oscdata->wt.SourceFrameCount(), (int)oscdata->wt.n_tables) - 1, 0);
+
+    if (isSample || !oscdata->p[win_morph].extend_range)
     {
-        // If I'm not extended, then clamp to table
+        // If I'm not extended, then clamp to table. A sample never crossfades either.
         FTable = 0.f;
     }
 
@@ -236,6 +340,12 @@ template <bool FM, bool Full16> void WindowOscillator::ProcessWindowOscs(bool st
         // SSE2 path
         for (int so = 0; so < NumUnison; so++)
         {
+            // A voice that has run out of plays contributes nothing
+            if (isSample && Window.Done[so])
+            {
+                continue;
+            }
+
             unsigned int Pos = Window.Pos[so];
             unsigned int RatioA = Window.Ratio[so];
 
@@ -245,24 +355,39 @@ template <bool FM, bool Full16> void WindowOscillator::ProcessWindowOscs(bool st
             unsigned int MipMapA = 0;
             unsigned int MipMapB = 0;
 
-            if (Window.Table[0][so] >= oscdata->wt.n_tables || oscdata->p[win_morph].extend_range)
+            if (isSample)
             {
-                Window.Table[0][so] = Table;
+                // Both slots hold the playback frame; FTable is pinned to zero anyway
+                const unsigned int f = (unsigned int)limit_range(Window.Frame[so], 0, lastFrame);
+
+                Window.Table[0][so] = f;
+                Window.Table[1][so] = f;
+            }
+            else
+            {
+                if (Window.Table[0][so] >= oscdata->wt.n_tables ||
+                    oscdata->p[win_morph].extend_range)
+                {
+                    Window.Table[0][so] = Table;
+                }
+
+                if (Window.Table[1][so] >= oscdata->wt.n_tables ||
+                    oscdata->p[win_morph].extend_range)
+                {
+                    Window.Table[1][so] = TablePlusOne;
+                }
             }
 
-            if (Window.Table[1][so] >= oscdata->wt.n_tables || oscdata->p[win_morph].extend_range)
-            {
-                Window.Table[1][so] = TablePlusOne;
-            }
-
-            unsigned long MSBpos;
             unsigned int bs = BigMULr16(RatioA, 3 * FormantMul);
 
-            if (_BitScanReverse(&MSBpos, bs))
-                MipMapB = limit_range((int)MSBpos - 17, 0, oscdata->wt.size_po2 - 1);
+            if (bs > 0)
+                MipMapB = limit_range((int)std::bit_width(bs) - 18, 0, oscdata->wt.size_po2 - 1);
 
-            if (_BitScanReverse(&MSBpos, 3 * RatioA))
-                MipMapA = limit_range((int)MSBpos - 17, 0, storage->WindowWT.size_po2 - 1);
+            unsigned int ratioA3 = 3 * RatioA;
+
+            if (ratioA3 > 0)
+                MipMapA = limit_range((int)std::bit_width(ratioA3) - 18, 0,
+                                      storage->WindowWT.size_po2 - 1);
 
             short *WaveAdr = oscdata->wt.TableI16WeakPointers[MipMapB][Window.Table[0][so]];
             short *WaveAdrP1 = oscdata->wt.TableI16WeakPointers[MipMapB][Window.Table[1][so]];
@@ -282,10 +407,46 @@ template <bool FM, bool Full16> void WindowOscillator::ProcessWindowOscs(bool st
                 if (Pos & ~SizeMaskWin)
                 {
                     Window.FormantMul[so] = FormantMul;
-                    Window.Table[0][so] = Table;
-                    Window.Table[1][so] = TablePlusOne;
-                    WaveAdr = oscdata->wt.TableI16WeakPointers[MipMapB][Table];
-                    WaveAdrP1 = oscdata->wt.TableI16WeakPointers[MipMapB][TablePlusOne];
+
+                    if (isSample)
+                    {
+                        // One frame per grain, so the table plays through in order
+                        Window.Frame[so]++;
+
+                        if (Window.Frame[so] > lastFrame)
+                        {
+                            if (Window.SampleLoop[so] < WavetableOscillator::infinite_sampleloop)
+                            {
+                                Window.SampleLoop[so]--;
+                            }
+
+                            if (Window.SampleLoop[so] > 0)
+                            {
+                                Window.Frame[so] = 0;
+                            }
+                            else
+                            {
+                                // No integrator to drain here, so the voice simply stops
+                                Window.Done[so] = true;
+                                break;
+                            }
+                        }
+
+                        const unsigned int f = (unsigned int)Window.Frame[so];
+
+                        Window.Table[0][so] = f;
+                        Window.Table[1][so] = f;
+                        WaveAdr = oscdata->wt.TableI16WeakPointers[MipMapB][f];
+                        WaveAdrP1 = WaveAdr;
+                    }
+                    else
+                    {
+                        Window.Table[0][so] = Table;
+                        Window.Table[1][so] = TablePlusOne;
+                        WaveAdr = oscdata->wt.TableI16WeakPointers[MipMapB][Table];
+                        WaveAdrP1 = oscdata->wt.TableI16WeakPointers[MipMapB][TablePlusOne];
+                    }
+
                     Pos = Pos & SizeMaskWin;
                 }
 
@@ -297,39 +458,23 @@ template <bool FM, bool Full16> void WindowOscillator::ProcessWindowOscs(bool st
                 unsigned int MPos = FPos >> (16 + MipMapB);
                 unsigned int MSPos = ((FPos >> (8 + MipMapB)) & 0xFF);
 
-                __m128i Wave =
-                    _mm_madd_epi16(_mm_load_si128(((__m128i *)storage->sinctableI16 + MSPos)),
-                                   _mm_loadu_si128((__m128i *)&WaveAdr[MPos]));
-                __m128i WaveP1 =
-                    _mm_madd_epi16(_mm_load_si128(((__m128i *)storage->sinctableI16 + MSPos)),
-                                   _mm_loadu_si128((__m128i *)&WaveAdrP1[MPos]));
+                SIMD_M128I Wave = SIMD_MM(madd_epi16)(
+                    SIMD_MM(load_si128)(((SIMD_M128I *)storage->sinctableI16 + MSPos)),
+                    SIMD_MM(loadu_si128)((SIMD_M128I *)&WaveAdr[MPos]));
+                SIMD_M128I WaveP1 = SIMD_MM(madd_epi16)(
+                    SIMD_MM(load_si128)(((SIMD_M128I *)storage->sinctableI16 + MSPos)),
+                    SIMD_MM(loadu_si128)((SIMD_M128I *)&WaveAdrP1[MPos]));
 
-                __m128i Win =
-                    _mm_madd_epi16(_mm_load_si128(((__m128i *)storage->sinctableI16 + WinSPos)),
-                                   _mm_loadu_si128((__m128i *)&WinAdr[WinPos]));
+                SIMD_M128I Win = SIMD_MM(madd_epi16)(
+                    SIMD_MM(load_si128)(((SIMD_M128I *)storage->sinctableI16 + WinSPos)),
+                    SIMD_MM(loadu_si128)((SIMD_M128I *)&WinAdr[WinPos]));
 
                 // Sum
                 int iWin alignas(16)[4], iWaveP1 alignas(16)[4], iWave alignas(16)[4];
-#if MAC
-                // this should be very fast on C2D/C1D (and there are no macs with K8's)
-                iWin[0] = _mm_cvtsi128_si32(Win);
-                iWin[1] = _mm_cvtsi128_si32(_mm_shuffle_epi32(Win, _MM_SHUFFLE(1, 1, 1, 1)));
-                iWin[2] = _mm_cvtsi128_si32(_mm_shuffle_epi32(Win, _MM_SHUFFLE(2, 2, 2, 2)));
-                iWin[3] = _mm_cvtsi128_si32(_mm_shuffle_epi32(Win, _MM_SHUFFLE(3, 3, 3, 3)));
-                iWave[0] = _mm_cvtsi128_si32(Wave);
-                iWave[1] = _mm_cvtsi128_si32(_mm_shuffle_epi32(Wave, _MM_SHUFFLE(1, 1, 1, 1)));
-                iWave[2] = _mm_cvtsi128_si32(_mm_shuffle_epi32(Wave, _MM_SHUFFLE(2, 2, 2, 2)));
-                iWave[3] = _mm_cvtsi128_si32(_mm_shuffle_epi32(Wave, _MM_SHUFFLE(3, 3, 3, 3)));
-                iWaveP1[0] = _mm_cvtsi128_si32(WaveP1);
-                iWaveP1[1] = _mm_cvtsi128_si32(_mm_shuffle_epi32(WaveP1, _MM_SHUFFLE(1, 1, 1, 1)));
-                iWaveP1[2] = _mm_cvtsi128_si32(_mm_shuffle_epi32(WaveP1, _MM_SHUFFLE(2, 2, 2, 2)));
-                iWaveP1[3] = _mm_cvtsi128_si32(_mm_shuffle_epi32(WaveP1, _MM_SHUFFLE(3, 3, 3, 3)));
 
-#else
-                _mm_store_si128((__m128i *)&iWin, Win);
-                _mm_store_si128((__m128i *)&iWave, Wave);
-                _mm_store_si128((__m128i *)&iWaveP1, WaveP1);
-#endif
+                SIMD_MM(store_si128)((SIMD_M128I *)&iWin, Win);
+                SIMD_MM(store_si128)((SIMD_M128I *)&iWave, Wave);
+                SIMD_MM(store_si128)((SIMD_M128I *)&iWaveP1, WaveP1);
 
                 iWin[0] = (iWin[0] + iWin[1] + iWin[2] + iWin[3]) >> 13;
                 iWave[0] = (iWave[0] + iWave[1] + iWave[2] + iWave[3]) >> (13 + (Full16 ? 1 : 0));
@@ -441,25 +586,28 @@ void WindowOscillator::process_block(float pitch, float drift, bool stereo, bool
     }
 
     // int32 -> float conversion
-    __m128 scale = _mm_load1_ps(&OutAttenuation);
+    auto scale = SIMD_MM(load1_ps)(&OutAttenuation);
     {
         // SSE2 path
         if (stereo)
         {
             for (int i = 0; i < BLOCK_SIZE_OS; i += 4)
             {
-                _mm_store_ps(&output[i],
-                             _mm_mul_ps(_mm_cvtepi32_ps(*(__m128i *)&IOutputL[i]), scale));
-                _mm_store_ps(&outputR[i],
-                             _mm_mul_ps(_mm_cvtepi32_ps(*(__m128i *)&IOutputR[i]), scale));
+                SIMD_MM(store_ps)
+                (&output[i],
+                 SIMD_MM(mul_ps)(SIMD_MM(cvtepi32_ps)(*(SIMD_M128I *)&IOutputL[i]), scale));
+                SIMD_MM(store_ps)
+                (&outputR[i],
+                 SIMD_MM(mul_ps)(SIMD_MM(cvtepi32_ps)(*(SIMD_M128I *)&IOutputR[i]), scale));
             }
         }
         else
         {
             for (int i = 0; i < BLOCK_SIZE_OS; i += 4)
             {
-                _mm_store_ps(&output[i],
-                             _mm_mul_ps(_mm_cvtepi32_ps(*(__m128i *)&IOutputL[i]), scale));
+                SIMD_MM(store_ps)
+                (&output[i],
+                 SIMD_MM(mul_ps)(SIMD_MM(cvtepi32_ps)(*(SIMD_M128I *)&IOutputL[i]), scale));
             }
         }
     }

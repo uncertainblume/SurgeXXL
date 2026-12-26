@@ -34,14 +34,16 @@ struct QuadFilterChainState;
 #include <list>
 #include <utility>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <bitset>
 #include <vector>
 
 struct timedata
 {
-    double ppqPos, tempo;
-    int timeSigNumerator = 4, timeSigDenominator = 4;
+    double ppqPos{0.0}, tempo{120.0};
+    int timeSigNumerator{4}, timeSigDenominator{4};
+    bool isPlaying{false};
 };
 
 struct parametermeta
@@ -71,6 +73,31 @@ class alignas(16) SurgeSynthesizer
 
     std::atomic<bool> audio_processing_active;
     std::atomic<bool> patchChanged{false};
+
+    /*
+     * Is the host transport actually rolling? Distinct from time_data.isPlaying, which the
+     * standalone deliberately pins to true so formula modulators keep running. This one is
+     * only ever set from a real host playhead and stays false in standalone and when no
+     * playhead is available, which is exactly what the periodic patch backup wants: skip
+     * backups while a DAW is playing, but always allow them in standalone.
+     */
+    std::atomic<bool> transportRunning{false};
+
+    /*
+     * Bookkeeping for the periodic patch backups. This lives on the synth rather than on the
+     * editor because the editor is constructed afresh every time the plugin window is opened,
+     * so editor-side state would restart the interval, forget which patch was last backed up,
+     * and re-report a failed backup, on every single open and close.
+     *
+     * Seeding the timer here at construction is also what keeps a window opened right after
+     * the plugin is instantiated from immediately writing a backup.
+     *
+     * Message thread only - the editor idle is the only thing that touches these.
+     */
+    std::chrono::steady_clock::time_point lastPatchBackupTime{std::chrono::steady_clock::now()};
+    size_t lastPatchBackupHash{0};
+    bool anyPatchBackupWritten{false};
+    bool patchBackupsFailed{false};
 
     // methods
   public:
@@ -189,6 +216,47 @@ class alignas(16) SurgeSynthesizer
     int32_t nextBlockEndedHostNoteIds[MAX_VOICES << 3];
     int16_t nextBlockEndedHostNoteOriginalKey[MAX_VOICES << 3];
     int16_t nextBlockEndedHostNoteOriginalChannel[MAX_VOICES << 3];
+
+    /*
+     * A patch change stops all sound, but the notes which were sounding when it started
+     * are replayed into the new patch once it has loaded (#8438). Two things have to
+     * survive the load for that to work.
+     *
+     * The first is the keyboard state. While a patch change is in flight stopSound()
+     * leaves channelState alone, so the keys which are down, the pedals, and the
+     * sostenuto capture set are all still there to be replayed afterwards. Note ons are
+     * dropped while the engine is halted but note offs are not, so a key released during
+     * the load correctly removes itself and does not come back.
+     *
+     * The second is the host note IDs. Freeing a voice normally tells the host the note
+     * has ended, and reusing an ID after that is out of spec - so for voices whose key is
+     * still sounding we hold that notification back instead, and the replay reuses the ID.
+     * Whatever the replay does not reuse gets its note end delivered then, so the host
+     * never ends up waiting on a voice which no longer exists.
+     */
+    bool preserveKeyStateOnStopSound{false};
+    std::atomic<bool> retriggerHeldNotesPending{false};
+
+    struct SuppressedNoteEnd
+    {
+        int32_t note_id;
+        int16_t key, channel;
+    };
+    std::array<SuppressedNoteEnd, MAX_VOICES << 1> suppressedNoteEnds;
+    int suppressedNoteEndCount{0};
+
+    struct RetriggerNote
+    {
+        int16_t channel, key;
+        int64_t order;
+        // captured before the replay, which sets keyIsDown on every key it plays
+        bool wasKeyDown;
+    };
+    std::array<RetriggerNote, 16 * 128> retriggerNotes;
+
+    // returns whether the replay was armed, which the user can turn off entirely
+    bool beginPatchChangeNoteRetrigger();
+    void retriggerHeldNotesAfterPatchLoad();
 
   public:
     /*
@@ -360,6 +428,14 @@ class alignas(16) SurgeSynthesizer
     int getMaxModulationIndex(int scene, modsources modsource) const;
     std::vector<int> getModulationIndicesBetween(long ptag, modsources modsource,
                                                  int modsourceScene) const;
+    /*
+     * Enumerate every routing which originates from a given modulation source in a given
+     * scene, as (destination parameter tag, source index) pairs. Optionally restricted to
+     * routings at or above minIndex, which is what a modulator losing outputs needs - see
+     * getMaxModulationIndex - so the now unreachable routings can be cleared. See #6705.
+     */
+    std::vector<std::pair<int, int>>
+    getModulationsFromSource(int modsourceScene, modsources modsource, int minIndex = 0) const;
     ModulationRouting *getModRouting(long ptag, modsources modsource, int modsourceScene,
                                      int index) const;
 
@@ -461,13 +537,13 @@ class alignas(16) SurgeSynthesizer
     //==============================================================================
     // Parameter changes coming from within the synth (e.g. from MIDI-learned input)
     // are communicated to listeners here
-    std::unordered_map<std::string,
-                       std::function<void(const std::string oscname, const float fval)>>
+    std::unordered_map<std::string, std::function<void(const std::string oscname, const float fval,
+                                                       std::string valstr)>>
         audioThreadParamListeners;
 
-    void
-    addAudioParamListener(std::string key,
-                          std::function<void(const std::string oscname, const float fval)> const &l)
+    void addAudioParamListener(std::string key,
+                               std::function<void(const std::string oscname, const float fval,
+                                                  std::string valstr)> const &l)
     {
         audioThreadParamListeners.insert({key, l});
     }
@@ -475,7 +551,7 @@ class alignas(16) SurgeSynthesizer
 
     //==============================================================================
     // synth -> editor variables
-    bool refresh_editor, refresh_vkb, patch_loaded;
+    bool refresh_editor{false}, refresh_vkb{false}, patch_loaded{false};
     int learn_param_from_cc, learn_macro_from_cc, learn_param_from_note;
     int refresh_ctrl_queue[8];
     int refresh_parameter_queue[8];
@@ -484,15 +560,24 @@ class alignas(16) SurgeSynthesizer
     bool process_input;
     std::atomic<bool> has_patchid_file;
     char patchid_file[FILENAME_MAX];
+
+    /*
+     * Whether the queued patchid_file should be loaded as a preset. That is what makes
+     * loadPatchByPath keep the caller supplied name and drop the name, category, master
+     * volume and FX bypass carried in the file - right for dropping an arbitrary fxp into a
+     * running session, wrong when restoring something Surge itself wrote, such as a periodic
+     * patch backup, where that streamed metadata is the whole point. Consumed and reset to
+     * true by whichever load path picks the file up.
+     */
+    std::atomic<bool> patchid_file_isPreset{true};
     std::atomic<int> patchid_queue;
 
     // updated in audio thread, read from UI, so have assignments be atomic
-    std::atomic<int> polydisplay;
-    std::atomic<int> hasUpdatedMidiCC;
-    std::atomic<int> modwheelCC, pitchbendMIDIVal, sustainpedalCC;
-    std::atomic<bool> midiSoftTakeover;
+    std::atomic<int> hasUpdatedMidiCC{false};
+    std::atomic<int> modwheelCC{0}, pitchbendMIDIVal{0}, sustainpedalCC{0};
+    std::atomic<bool> midiSoftTakeover{false};
 
-    float vu_peak[8];
+    float vu_peak[8]{};
     std::atomic<float> cpu_level{0.f};
 
     void populateDawExtraState();
@@ -512,6 +597,7 @@ class alignas(16) SurgeSynthesizer
     bool &mpeEnabled;
     int mpeVoices = 0;
     int mpeGlobalPitchBendRange = 0;
+    bool mpeTimbreIsUnipolar = false;
 
     std::bitset<128> disallowedLearnCCs{0};
     std::array<uint64_t, 128> midiKeyPressedForScene[n_scenes];
@@ -519,6 +605,7 @@ class alignas(16) SurgeSynthesizer
     std::atomic<uint64_t> midiNoteEvents{0};
 
     int current_category_id = 0;
+    bool patchSelectedFromFavorites = false;
     bool modsourceused[n_modsources];
     bool midiprogramshavechanged = false;
 
@@ -531,6 +618,9 @@ class alignas(16) SurgeSynthesizer
     std::array<BiquadFilter, n_hpBQ> hpA, hpB;
 
     bool fx_reload[n_fx_slots]; // if true, reload new effect parameters from fxsync
+    // if true, swap fxsync's user data into the running effect and re-init it, keeping its
+    // parameters and modulation; a pending type change or fx_reload takes precedence
+    bool fx_reload_user_data[n_fx_slots];
     FxStorage fxsync[n_fx_slots]{
         FxStorage(fxslot_ains1),   FxStorage(fxslot_ains2),   FxStorage(fxslot_bins1),
         FxStorage(fxslot_bins2),   FxStorage(fxslot_send1),   FxStorage(fxslot_send2),
@@ -563,6 +653,9 @@ class alignas(16) SurgeSynthesizer
     };
     std::list<HoldBufferItem> holdbuffer[n_scenes];
     void purgeHoldbuffer(int scene);
+    void purgeHoldbufferByScenemode(int channel);
+    bool isSustainPedalDown(int channel) const;
+    void setSostenutoPedal(int channel, bool down);
     void purgeDuplicateHeldVoicesInPolyMode(int scehe, int channel, int key);
     void stopSound();
 

@@ -180,16 +180,76 @@ ClassicOscillator::ClassicOscillator(SurgeStorage *storage, OscillatorStorage *o
 
 ClassicOscillator::~ClassicOscillator() {}
 
+namespace
+{
+/*
+** One segment of the SuperOscillator four segment cycle.
+**
+** ::convolute walks this cycle one segment per impulse, and ::init replays it to seed a
+** voice that starts partway through. Both used to carry their own copy of the impulse
+** heights and the segment durations, so a change to one silently desynchronised the
+** other. This is the single description they now share.
+**
+** Given the segment index and the shape parameters, it reports the impulse height at the
+** start of the segment, the level just after that impulse, the level the DC ramp reaches
+** by the end of the segment, and the segment length as a fraction of the period t. The
+** four durations sum to 2, so a full cycle lasts 2 * t.
+*/
+struct ClassicSegment
+{
+    float g;
+    float startLevel;
+    float endLevel;
+    float durationFactor;
+};
+
+inline ClassicSegment classicSegment(int state, float level, float wf, float sub, float pw,
+                                     float pw2)
+{
+    ClassicSegment r;
+
+    switch (state & 3)
+    {
+    case 0:
+    {
+        // the height of the first impulse of the cycle is absolute rather than incremental
+        float tg = ((1 + wf) * 0.5f + (1 - pw) * (-wf)) * (1 - sub) + 0.5f * sub * (2.f - pw2);
+
+        r.g = tg - level;
+        r.durationFactor = pw * pw2;
+        break;
+    }
+    case 1:
+        r.g = wf * (1.f - sub) - sub;
+        r.durationFactor = (1.f - pw) * (2.f - pw2);
+        break;
+    case 2:
+        r.g = 1.f - sub;
+        r.durationFactor = pw * (2.f - pw2);
+        break;
+    default:
+        r.g = wf * (1.f - sub) + sub;
+        r.durationFactor = (1.f - pw) * pw2;
+        break;
+    }
+
+    r.startLevel = level + r.g;
+    r.endLevel = r.startLevel - r.durationFactor * (1.f + wf) * (1.f - sub);
+
+    return r;
+}
+} // namespace
+
 void ClassicOscillator::init(float pitch, bool is_display, bool nonzero_init_drift)
 {
     assert(storage);
     first_run = true;
     charFilt.init(storage->getPatch().character.val.i);
 
-    osc_out = _mm_set1_ps(0.f);
-    osc_out2 = _mm_set1_ps(0.f);
-    osc_outR = _mm_set1_ps(0.f);
-    osc_out2R = _mm_set1_ps(0.f);
+    osc_out = SIMD_MM(set1_ps)(0.f);
+    osc_out2 = SIMD_MM(set1_ps)(0.f);
+    osc_outR = SIMD_MM(set1_ps)(0.f);
+    osc_out2R = SIMD_MM(set1_ps)(0.f);
     bufpos = 0;
     dc = 0;
 
@@ -232,21 +292,130 @@ void ClassicOscillator::init(float pitch, bool is_display, bool nonzero_init_dri
             oscstate[i] = 0.f;
             syncstate[i] = 0.f;
             last_level[i] = 0.f;
+            start_level[i] = 0.f;
+            dc_uni[i] = 0.f;
+            state[i] = 0;
+            pwidth[i] = limit_range(l_pw.v, 0.001f, 0.999f);
+            pwidth2[i] = 2.f * l_pw2.v;
         }
         else
         {
-            double drand = (double)storage->rand_01();
+            /*
+            ** Start the voice at a random point inside the cycle, carrying the state it
+            ** would have had if it had been running, rather than delaying its first impulse
+            ** by a random amount. Seeding oscstate with a positive value and nothing else
+            ** leaves the buffers empty, so the voice is simply silent until the first
+            ** ::convolute fires - a delay of up to a full cycle. See issue #7570.
+            **
+            ** ::convolute walks a four segment cycle whose durations sum to 2 * t, tracking
+            ** the waveform as last_level (the level at the end of the current segment) and
+            ** dc_uni (the slope across it). So: pick a uniform point in the cycle, replay
+            ** that bookkeeping up to the segment holding it, and hand the voice over ready
+            ** for the next ::convolute. State 0 sets the level absolutely rather than
+            ** incrementally, so replaying from a zero level lands on the right answer.
+            */
             double detune = oscdata->p[co_unison_detune].get_extended(localcopy[id_detune].f) *
                             (detune_bias * float(i) + detune_offset);
-            double st = 0.5 * drand * storage->note_to_pitch_inv_tuningctr(detune);
-            oscstate[i] = st;
-            syncstate[i] = st;
-            last_level[i] = 0.f;
+
+            /*
+            ** Mirror ::convolute's non-absolute t, sync included, so a synced voice is seeded
+            ** from the period it will actually run at. The absolute branch is deliberately
+            ** left alone: its formula is samplerate dependent and known to be odd (see the
+            ** comment in ::convolute), so seeding from the unsynced period there keeps the
+            ** existing behaviour rather than baking the oddity into a second place.
+            */
+            float t;
+
+            if (oscdata->p[co_unison_detune].absolute)
+            {
+                t = storage->note_to_pitch_inv_tuningctr(detune);
+            }
+            else
+            {
+                float sync = min((float)l_sync.v, (12 + 72 + 72) - pitch);
+                t = storage->note_to_pitch_inv_tuningctr(detune + sync);
+            }
+
+            float pw = limit_range(l_pw.v, 0.001f, 0.999f);
+            float pw2 = 2.f * l_pw2.v;
+            float wf = l_shape.v;
+            float sub = l_sub.v;
+
+            // The four segment durations sum to 2 * t, so the cycle length is known without
+            // walking the cycle to add them up
+            float cycle = 2.f * t;
+
+            // One draw per voice, as before, so the rest of the random sequence is unchanged
+            float drand = storage->rand_01();
+            float phase, leaderLeft = 0.f;
+
+            if (l_sync.v > 0)
+            {
+                /*
+                ** With sync on, the cycle that matters for phase is the leader's: ::convolute
+                ** restarts the follower at every leader reset. Draw the phase over the whole
+                ** leader cycle (the unsynced period, as in the sync reset in ::convolute),
+                ** count down to the next reset from there, and place the follower where it
+                ** would be after that many of its own cycles. Seeding syncstate from the
+                ** follower segment instead fires a reset almost at once and throws the
+                ** drawn phase away, which locks unison voices together.
+                */
+                float leaderCycle = 2.f * storage->note_to_pitch_inv_tuningctr(detune);
+                float leaderPhase = drand * leaderCycle;
+
+                leaderLeft = max(0.f, leaderCycle - leaderPhase);
+                phase = std::fmod(leaderPhase, cycle);
+            }
+            else
+            {
+                phase = drand * cycle;
+            }
+
+            // mech::rcp, not a division, to match how ::convolute computes this
+            float dcu = (1.f + wf) * (1.f - sub) * mech::rcp(t);
+            float level = 0.f, lvl_start = 0.f, acc = 0.f, seg = 0.f;
+            int s = 0;
+
+            for (int step = 0; step < 4; ++step)
+            {
+                auto sg = classicSegment(s, level, wf, sub, pw, pw2);
+
+                seg = t * sg.durationFactor;
+                lvl_start = sg.startLevel;
+                level = sg.endLevel;
+
+                /*
+                ** Break on the last segment whatever the comparison says. rand_01() can
+                ** return 1.0f, so phase can equal the cycle length, and the four durations
+                ** summed in float can land a rounding step short of it; falling out of the
+                ** loop instead would leave s wrapped back to 0 with a stale start_level.
+                */
+                if (step == 3 || acc + seg >= phase)
+                {
+                    break;
+                }
+
+                acc += seg;
+                s = (s + 1) & 3;
+            }
+
+            float elapsed = phase - acc;
+            float frac = (seg > 0.f) ? limit_range(elapsed / seg, 0.f, 1.f) : 0.f;
+
+            oscstate[i] = max(0.f, seg - elapsed);
+            syncstate[i] = (l_sync.v > 0) ? leaderLeft : oscstate[i];
+            last_level[i] = level;
+
+            // The level runs linearly from just after the impulse to last_level
+            start_level[i] = lvl_start + (level - lvl_start) * frac;
+
+            dc_uni[i] = dcu;
+            dcbuffer[bufpos + FIRoffset] += dcu;
+            state[i] = (s + 1) & 3;
+            pwidth[i] = pw;
+            pwidth2[i] = pw2;
         }
 
-        dc_uni[i] = 0.f;
-        state[i] = 0.f;
-        pwidth[i] = limit_range(l_pw.v, 0.001f, 0.999f);
         driftLFO[i].init(nonzero_init_drift);
     }
 }
@@ -383,8 +552,9 @@ template <bool FM> void ClassicOscillator::convolute(int voice, bool stereo)
     */
     unsigned int m = ((ipos >> 16) & 0xff) * (FIRipol_N << 1);
     unsigned int lipolui16 = (ipos & 0xffff);
-    __m128 lipol128 = _mm_cvtsi32_ss(lipol128, lipolui16);
-    lipol128 = _mm_shuffle_ps(lipol128, lipol128, _MM_SHUFFLE(0, 0, 0, 0));
+    auto lipol128 = SIMD_MM(setzero_ps)();
+    lipol128 = SIMD_MM(cvtsi32_ss)(lipol128, lipolui16);
+    lipol128 = SIMD_MM(shuffle_ps)(lipol128, lipol128, SIMD_MM_SHUFFLE(0, 0, 0, 0));
 
     int k;
     const float s = 0.99952f;
@@ -449,40 +619,18 @@ template <bool FM> void ClassicOscillator::convolute(int voice, bool stereo)
     ** level at this impulse. Each time we convolve we advance the state pointer and move to the
     ** next case.
     */
-    switch (state[voice])
+    if (state[voice] == 0)
     {
-    case 0:
-    {
+        // the pulse widths are latched for the whole cycle at its first impulse
         pwidth[voice] = l_pw.v;
         pwidth2[voice] = 2.f * l_pw2.v;
-
-        // calculate the height of the first impulse of the cycle
-        float tg = ((1 + wf) * 0.5f + (1 - pwidth[voice]) * (-wf)) * (1 - sub) +
-                   0.5f * sub * (2.f - pwidth2[voice]);
-
-        g = tg - last_level[voice];
-        last_level[voice] = tg;
-
-        // calculate the level sub-cycle will have at the end of its duration taking DC into account
-        last_level[voice] -= (pwidth[voice]) * (pwidth2[voice]) * (1.f + wf) * (1.f - sub);
-        break;
     }
-    case 1:
-        g = wf * (1.f - sub) - sub;
-        last_level[voice] += g;
-        last_level[voice] -= (1 - pwidth[voice]) * (2 - pwidth2[voice]) * (1 + wf) * (1.f - sub);
-        break;
-    case 2:
-        g = 1.f - sub;
-        last_level[voice] += g;
-        last_level[voice] -= (pwidth[voice]) * (2 - pwidth2[voice]) * (1 + wf) * (1.f - sub);
-        break;
-    case 3:
-        g = wf * (1.f - sub) + sub;
-        last_level[voice] += g;
-        last_level[voice] -= (1 - pwidth[voice]) * (pwidth2[voice]) * (1 + wf) * (1.f - sub);
-        break;
-    };
+
+    auto seg =
+        classicSegment(state[voice], last_level[voice], wf, sub, pwidth[voice], pwidth2[voice]);
+
+    g = seg.g;
+    last_level[voice] = seg.endLevel;
 
     g *= out_attenuation;
 
@@ -494,25 +642,25 @@ template <bool FM> void ClassicOscillator::convolute(int voice, bool stereo)
 
     if (stereo)
     {
-        __m128 g128L = _mm_load_ss(&g);
-        g128L = _mm_shuffle_ps(g128L, g128L, _MM_SHUFFLE(0, 0, 0, 0));
-        __m128 g128R = _mm_load_ss(&gR);
-        g128R = _mm_shuffle_ps(g128R, g128R, _MM_SHUFFLE(0, 0, 0, 0));
+        auto g128L = SIMD_MM(load_ss)(&g);
+        g128L = SIMD_MM(shuffle_ps)(g128L, g128L, SIMD_MM_SHUFFLE(0, 0, 0, 0));
+        auto g128R = SIMD_MM(load_ss)(&gR);
+        g128R = SIMD_MM(shuffle_ps)(g128R, g128R, SIMD_MM_SHUFFLE(0, 0, 0, 0));
 
         for (k = 0; k < FIRipol_N; k += 4)
         {
             float *obfL = &oscbuffer[bufpos + k + delay];
             float *obfR = &oscbufferR[bufpos + k + delay];
-            __m128 obL = _mm_loadu_ps(obfL);
-            __m128 obR = _mm_loadu_ps(obfR);
-            __m128 st = _mm_load_ps(&storage->sinctable[m + k]);
-            __m128 so = _mm_load_ps(&storage->sinctable[m + k + FIRipol_N]);
-            so = _mm_mul_ps(so, lipol128);
-            st = _mm_add_ps(st, so);
-            obL = _mm_add_ps(obL, _mm_mul_ps(st, g128L));
-            _mm_storeu_ps(obfL, obL);
-            obR = _mm_add_ps(obR, _mm_mul_ps(st, g128R));
-            _mm_storeu_ps(obfR, obR);
+            auto obL = SIMD_MM(loadu_ps)(obfL);
+            auto obR = SIMD_MM(loadu_ps)(obfR);
+            auto st = SIMD_MM(load_ps)(&storage->sinctable[m + k]);
+            auto so = SIMD_MM(load_ps)(&storage->sinctable[m + k + FIRipol_N]);
+            so = SIMD_MM(mul_ps)(so, lipol128);
+            st = SIMD_MM(add_ps)(st, so);
+            obL = SIMD_MM(add_ps)(obL, SIMD_MM(mul_ps)(st, g128L));
+            SIMD_MM(storeu_ps)(obfL, obL);
+            obR = SIMD_MM(add_ps)(obR, SIMD_MM(mul_ps)(st, g128R));
+            SIMD_MM(storeu_ps)(obfR, obR);
         }
     }
     else
@@ -520,22 +668,22 @@ template <bool FM> void ClassicOscillator::convolute(int voice, bool stereo)
         /*
         ** This is SSE for the convolution described above
         */
-        __m128 g128 = _mm_load_ss(&g);
-        g128 = _mm_shuffle_ps(g128, g128, _MM_SHUFFLE(0, 0, 0, 0));
+        auto g128 = SIMD_MM(load_ss)(&g);
+        g128 = SIMD_MM(shuffle_ps)(g128, g128, SIMD_MM_SHUFFLE(0, 0, 0, 0));
 
         for (k = 0; k < FIRipol_N; k += 4)
         {
             float *obf = &oscbuffer[bufpos + k + delay]; // Get buffer[pos + delay + k ]
-            __m128 ob = _mm_loadu_ps(obf);
-            __m128 st = _mm_load_ps(
+            auto ob = SIMD_MM(loadu_ps)(obf);
+            auto st = SIMD_MM(load_ps)(
                 &storage->sinctable[m + k]); // get the sinctable for our fractional position
-            __m128 so =
-                _mm_load_ps(&storage->sinctable[m + k + FIRipol_N]); // get the sinctable deriv
-            so = _mm_mul_ps(so, lipol128); // scale the deriv by the lipol fractional time
-            st = _mm_add_ps(st, so);       // this is now st = sinctable + dt * dsinctable
-            st = _mm_mul_ps(st, g128);     // so this is now the convolved difference, g * kernel
-            ob = _mm_add_ps(ob, st);       // which we add back onto the buffer
-            _mm_storeu_ps(obf, ob);        // and store.
+            auto so =
+                SIMD_MM(load_ps)(&storage->sinctable[m + k + FIRipol_N]); // get the sinctable deriv
+            so = SIMD_MM(mul_ps)(so, lipol128); // scale the deriv by the lipol fractional time
+            st = SIMD_MM(add_ps)(st, so);       // this is now st = sinctable + dt * dsinctable
+            st = SIMD_MM(mul_ps)(st, g128); // so this is now the convolved difference, g * kernel
+            ob = SIMD_MM(add_ps)(ob, st);   // which we add back onto the buffer
+            SIMD_MM(storeu_ps)(obf, ob);    // and store.
         }
     }
 
@@ -543,23 +691,7 @@ template <bool FM> void ClassicOscillator::convolute(int voice, bool stereo)
     dc_uni[voice] = t_inv * (1.f + wf) * (1 - sub);
     dcbuffer[(bufpos + FIRoffset + delay)] += (dc_uni[voice] - olddc);
 
-    if (state[voice] & 1)
-    {
-        rate[voice] = t * (1.0 - pwidth[voice]);
-    }
-    else
-    {
-        rate[voice] = t * pwidth[voice];
-    }
-
-    if ((state[voice] + 1) & 2)
-    {
-        rate[voice] *= (2.0f - pwidth2[voice]);
-    }
-    else
-    {
-        rate[voice] *= pwidth2[voice];
-    }
+    rate[voice] = t * seg.durationFactor;
 
     oscstate[voice] += rate[voice];
     oscstate[voice] = max(0.f, oscstate[voice]);
@@ -613,6 +745,34 @@ void ClassicOscillator::process_block(float pitch0, float drift, bool stereo, bo
                                       storage->note_to_pitch_inv(pitch));
     // This must be a real division, reciprocal approximation is not precise enough
     pitchmult = 1.f / pitchmult_inv;
+
+    /*
+    ** ::init chose a start phase for each voice but could not seed the shared integrator,
+    ** because how much level a voice contributes depends on the stereo flag, which only
+    ** arrives here. Do it on the first block, before anything is generated. See issue #7570.
+    */
+    if (first_run)
+    {
+        float sL = 0.f, sR = 0.f;
+
+        for (int u = 0; u < n_unison; u++)
+        {
+            float v = start_level[u] * out_attenuation;
+
+            if (stereo)
+            {
+                sL += v * panL[u];
+                sR += v * panR[u];
+            }
+            else
+            {
+                sL += v;
+            }
+        }
+
+        osc_out = SIMD_MM(set1_ps)(sL);
+        osc_outR = SIMD_MM(set1_ps)(sR);
+    }
 
     int k, l;
 
@@ -714,44 +874,44 @@ void ClassicOscillator::process_block(float pitch0, float drift, bool stereo, bo
     /*
     ** And the DC offset and pitch-scaled output attenuation
     */
-    __m128 mdc = _mm_load_ss(&dc);
-    __m128 oa = _mm_load_ss(&out_attenuation);
-    oa = _mm_mul_ss(oa, _mm_load_ss(&pitchmult));
+    auto mdc = SIMD_MM(load_ss)(&dc);
+    auto oa = SIMD_MM(load_ss)(&out_attenuation);
+    oa = SIMD_MM(mul_ss)(oa, SIMD_MM(load_ss)(&pitchmult));
 
     /*
     ** The Coefs here are from the character filter, and are set in ::init
     */
-    const __m128 mmone = _mm_set_ss(1.0f);
-    __m128 char_b0 = _mm_load_ss(&(charFilt.CoefB0));
-    __m128 char_b1 = _mm_load_ss(&(charFilt.CoefB1));
-    __m128 char_a1 = _mm_load_ss(&(charFilt.CoefA1));
+    const auto mmone = SIMD_MM(set_ss)(1.0f);
+    auto char_b0 = SIMD_MM(load_ss)(&(charFilt.CoefB0));
+    auto char_b1 = SIMD_MM(load_ss)(&(charFilt.CoefB1));
+    auto char_a1 = SIMD_MM(load_ss)(&(charFilt.CoefA1));
 
     for (k = 0; k < BLOCK_SIZE_OS; k++)
     {
-        __m128 dcb = _mm_load_ss(&dcbuffer[bufpos + k]);
-        __m128 hpf = _mm_load_ss(&hpfblock[k]);
-        __m128 ob = _mm_load_ss(&oscbuffer[bufpos + k]);
+        auto dcb = SIMD_MM(load_ss)(&dcbuffer[bufpos + k]);
+        auto hpf = SIMD_MM(load_ss)(&hpfblock[k]);
+        auto ob = SIMD_MM(load_ss)(&oscbuffer[bufpos + k]);
 
         /*
         ** a = prior output * HPF value
         */
-        __m128 a = _mm_mul_ss(osc_out, hpf);
+        auto a = SIMD_MM(mul_ss)(osc_out, hpf);
 
         /*
         ** mdc += DC level
         */
-        mdc = _mm_add_ss(mdc, dcb);
+        mdc = SIMD_MM(add_ss)(mdc, dcb);
 
         /*
         ** output buffer += DC * out attenuation
         */
-        ob = _mm_sub_ss(ob, _mm_mul_ss(mdc, oa));
+        ob = SIMD_MM(sub_ss)(ob, SIMD_MM(mul_ss)(mdc, oa));
 
         /*
         ** Stow away the last output and make the new output the oscbuffer + the filter controbution
         */
-        __m128 LastOscOut = osc_out;
-        osc_out = _mm_add_ss(a, ob);
+        auto LastOscOut = osc_out;
+        osc_out = SIMD_MM(add_ss)(a, ob);
 
         /*
         ** So at that point osc_out = a + ob; = prior_out * HPF + oscbuffer + DC * attenuation;
@@ -765,38 +925,38 @@ void ClassicOscillator::process_block(float pitch0, float drift, bool stereo, bo
         ** which is the classic biquad formula.
         */
 
-        osc_out2 =
-            _mm_add_ss(_mm_mul_ss(osc_out2, char_a1),
-                       _mm_add_ss(_mm_mul_ss(osc_out, char_b0), _mm_mul_ss(LastOscOut, char_b1)));
+        osc_out2 = SIMD_MM(add_ss)(SIMD_MM(mul_ss)(osc_out2, char_a1),
+                                   SIMD_MM(add_ss)(SIMD_MM(mul_ss)(osc_out, char_b0),
+                                                   SIMD_MM(mul_ss)(LastOscOut, char_b1)));
 
         /*
         ** And so store the output of the HPF as the output
         */
-        _mm_store_ss(&output[k], osc_out2);
+        SIMD_MM(store_ss)(&output[k], osc_out2);
 
         // And do it all again if we are stereo
         if (stereo)
         {
-            ob = _mm_load_ss(&oscbufferR[bufpos + k]);
+            ob = SIMD_MM(load_ss)(&oscbufferR[bufpos + k]);
 
-            a = _mm_mul_ss(osc_outR, hpf);
+            a = SIMD_MM(mul_ss)(osc_outR, hpf);
 
-            ob = _mm_sub_ss(ob, _mm_mul_ss(mdc, oa));
-            __m128 LastOscOutR = osc_outR;
-            osc_outR = _mm_add_ss(a, ob);
+            ob = SIMD_MM(sub_ss)(ob, SIMD_MM(mul_ss)(mdc, oa));
+            auto LastOscOutR = osc_outR;
+            osc_outR = SIMD_MM(add_ss)(a, ob);
 
-            osc_out2R = _mm_add_ss(
-                _mm_mul_ss(osc_out2R, char_a1),
-                _mm_add_ss(_mm_mul_ss(osc_outR, char_b0), _mm_mul_ss(LastOscOutR, char_b1)));
+            osc_out2R = SIMD_MM(add_ss)(SIMD_MM(mul_ss)(osc_out2R, char_a1),
+                                        SIMD_MM(add_ss)(SIMD_MM(mul_ss)(osc_outR, char_b0),
+                                                        SIMD_MM(mul_ss)(LastOscOutR, char_b1)));
 
-            _mm_store_ss(&outputR[k], osc_out2R);
+            SIMD_MM(store_ss)(&outputR[k], osc_out2R);
         }
     }
 
     /*
     ** Store the DC accumulation
     */
-    _mm_store_ss(&dc, mdc);
+    SIMD_MM(store_ss)(&dc, mdc);
 
     /*
     ** And clean up and advance our buffer pointer
@@ -818,24 +978,24 @@ void ClassicOscillator::process_block(float pitch0, float drift, bool stereo, bo
     */
     if (bufpos == 0) // only needed if the new bufpos == 0
     {
-        __m128 overlap[FIRipol_N >> 2], dcoverlap[FIRipol_N >> 2], overlapR[FIRipol_N >> 2];
-        const __m128 zero = _mm_setzero_ps();
+        SIMD_M128 overlap[FIRipol_N >> 2], dcoverlap[FIRipol_N >> 2], overlapR[FIRipol_N >> 2];
+        const auto zero = SIMD_MM(setzero_ps)();
 
         for (k = 0; k < (FIRipol_N); k += 4)
         {
-            overlap[k >> 2] = _mm_load_ps(&oscbuffer[OB_LENGTH + k]);
-            _mm_store_ps(&oscbuffer[k], overlap[k >> 2]);
-            _mm_store_ps(&oscbuffer[OB_LENGTH + k], zero);
+            overlap[k >> 2] = SIMD_MM(load_ps)(&oscbuffer[OB_LENGTH + k]);
+            SIMD_MM(store_ps)(&oscbuffer[k], overlap[k >> 2]);
+            SIMD_MM(store_ps)(&oscbuffer[OB_LENGTH + k], zero);
 
-            dcoverlap[k >> 2] = _mm_load_ps(&dcbuffer[OB_LENGTH + k]);
-            _mm_store_ps(&dcbuffer[k], dcoverlap[k >> 2]);
-            _mm_store_ps(&dcbuffer[OB_LENGTH + k], zero);
+            dcoverlap[k >> 2] = SIMD_MM(load_ps)(&dcbuffer[OB_LENGTH + k]);
+            SIMD_MM(store_ps)(&dcbuffer[k], dcoverlap[k >> 2]);
+            SIMD_MM(store_ps)(&dcbuffer[OB_LENGTH + k], zero);
 
             if (stereo)
             {
-                overlapR[k >> 2] = _mm_load_ps(&oscbufferR[OB_LENGTH + k]);
-                _mm_store_ps(&oscbufferR[k], overlapR[k >> 2]);
-                _mm_store_ps(&oscbufferR[OB_LENGTH + k], zero);
+                overlapR[k >> 2] = SIMD_MM(load_ps)(&oscbufferR[OB_LENGTH + k]);
+                SIMD_MM(store_ps)(&oscbufferR[k], overlapR[k >> 2]);
+                SIMD_MM(store_ps)(&oscbufferR[OB_LENGTH + k], zero);
             }
         }
     }

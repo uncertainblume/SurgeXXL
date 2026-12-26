@@ -1,5 +1,4 @@
 // -*-c++-*-
-
 /**
  * Tunings.h
  * Copyright Paul Walker, 2019-2020
@@ -33,15 +32,20 @@
 #ifndef __INCLUDE_TUNINGS_H
 #define __INCLUDE_TUNINGS_H
 
+#include "TuningsConcepts.h"
+
 #include <string>
+#include <string_view>
 #include <vector>
 #include <iostream>
 #include <memory>
 #include <array>
 
+static_assert(__cplusplus >= 202002L, "Surge team libraries have moved to C++ 20");
+
 namespace Tunings
 {
-static constexpr double MIDI_0_FREQ = 8.17579891564371; // or 440.0 * pow( 2.0, - (69.0/12.0 ) )
+static constexpr double MIDI_0_FREQ = 8.17579891564371; // or 440.0 * pow( 2.0, - ( 69.0/12.0 ) )
 
 /**
  * A Tone is a single entry in an SCL file. It is expressed either in cents or in
@@ -86,13 +90,12 @@ inline Tone toneFromString(const std::string &t, int lineno = -1);
  */
 struct Scale
 {
-    std::string name;        // The name in the SCL file. Informational only
-    std::string description; // The description in the SCL file. Informational only
-    std::string rawText;     // The raw text of the SCL file used to create this Scale
-    int count;               // The number of tones.
-    std::vector<Tone> tones; // The tones
-
-    Scale() : name("empty scale"), description(""), rawText(""), count(0) {}
+    std::string name;                  // The name in the SCL file. Informational only
+    std::string description;           // The description in the SCL file. Informational only
+    std::string rawText;               // The raw text of the SCL file used to create this Scale
+    int count{0};                      // The number of tones
+    std::vector<Tone> tones;           // The tones
+    std::vector<std::string> comments; // The comments
 };
 
 /**
@@ -104,7 +107,6 @@ struct Scale
  *
  * Just as with Scale, the rawText member contains the text of the KBM file used.
  */
-
 struct KeyboardMapping
 {
     int count;
@@ -112,6 +114,7 @@ struct KeyboardMapping
     int middleNote;
     int tuningConstantNote;
     double tuningFrequency, tuningPitch; // pitch = frequency / MIDI_0_FREQ
+    int tuningOctave; // octave of the tuning reference, only used in Tuning::midiNoteForNoteName()
     int octaveDegrees;
     std::vector<int> keys; // rather than an 'x' we use a '-1' for skipped keys
 
@@ -122,13 +125,58 @@ struct KeyboardMapping
 };
 
 /**
+ * The NotationMapping class represents the list of note names corresponding
+ * to the scale tones.
+ */
+struct NotationMapping
+{
+    int count;
+    std::vector<std::string> names; // organized in the same order as Scale::tones
+
+    NotationMapping() : count(0) {}
+};
+
+/**
+ * The AbletonScale class represents Ableton's ASCL extension to the SCL file.
+ *
+ * @see https://help.ableton.com/hc/en-us/articles/10998372840220-ASCL-Specification
+ */
+struct AbletonScale
+{
+    Scale scale;
+    int referencePitchOctave;
+    int referencePitchIndex;
+    double referencePitchFreq;
+    KeyboardMapping keyboardMapping;
+    NotationMapping notationMapping;
+    std::string source;
+    std::string link;
+
+    std::vector<std::string> rawTexts;
+
+    AbletonScale()
+        : referencePitchOctave(3), referencePitchIndex(0),
+          referencePitchFreq(MIDI_0_FREQ * (1 << 5))
+    {
+    }
+
+    friend AbletonScale readASCLStream(std::istream &inf);
+
+  private:
+    int midiNoteForScalePosition(int scalePosition);
+    int scalePositionForFrequency(double freq);
+    double frequencyForScalePosition(int scalePosition);
+    double centsForScalePosition(int scalePosition);
+};
+
+/**
  * In some failure states, the tuning library will throw an exception of
  * type TuningError with a descriptive message.
  */
 class TuningError : public std::exception
 {
   public:
-    TuningError(std::string m) : whatv(m) {}
+    explicit TuningError(std::string_view m) : whatv(m) {}
     virtual const char *what() const noexcept override { return whatv.c_str(); }
 
   private:
@@ -136,14 +184,19 @@ class TuningError : public std::exception
 };
 
 /**
+ * makeStream returns a stream from a path
+ */
+std::ifstream makeStream(const StreamablePath auto &path);
+
+/**
  * readSCLStream returns a Scale from the SCL input stream
  */
 Scale readSCLStream(std::istream &inf);
 
 /**
- * readSCLFile returns a Scale from the SCL File in fname
+ * readSCLFile returns a Scale from the SCL File in path
  */
-Scale readSCLFile(std::string fname);
+Scale readSCLFile(const StreamablePath auto &path);
 
 /**
  * parseSCLData returns a scale from the SCL file contents in memory
@@ -179,7 +232,7 @@ KeyboardMapping readKBMStream(std::istream &inf);
 /**
  * readKBMFile returns a KeyboardMapping from a KBM file name
  */
-KeyboardMapping readKBMFile(std::string fname);
+KeyboardMapping readKBMFile(const StreamablePath auto &path);
 
 /**
  * parseKBMData returns a KeyboardMapping from a KBM data in memory
@@ -203,6 +256,21 @@ KeyboardMapping tuneNoteTo(int midiNote, double freq);
  * of the scale, where midiNote is the tuned note, and where feq is the frequency
  */
 KeyboardMapping startScaleOnAndTuneNoteTo(int scaleStart, int midiNote, double freq);
+
+/**
+ * readASCLStream returns an AbletonScale from the ASCL input stream
+ */
+AbletonScale readASCLStream(std::istream &inf);
+
+/**
+ * readASCLFile returns an AbletonScale from the ASCL file in fname
+ */
+AbletonScale readASCLFile(std::string fname);
+
+/**
+ * parseASCLData returns an AbletonScale from the ASCL file contents in memory
+ */
+AbletonScale parseASCLData(const std::string &asclContents);
 
 /**
  * The Tuning class is the primary place where you will interact with this library.
@@ -230,6 +298,7 @@ class Tuning
      */
     Tuning(const Scale &s);
     Tuning(const KeyboardMapping &k);
+    Tuning(const AbletonScale &as);
     Tuning(const Scale &s, const KeyboardMapping &k, bool allowTuningCenterOnUnmapped = false);
 
     /*
@@ -271,12 +340,19 @@ class Tuning
     double frequencyForMidiNote(int mn) const;
     double frequencyForMidiNoteScaledByMidi0(int mn) const;
     double logScaledFrequencyForMidiNote(int mn) const;
+    double retuningFromEqualInCentsForMidiNote(int mn) const;
+    double retuningFromEqualInSemitonesForMidiNote(int mn) const;
+
     int scalePositionForMidiNote(int mn) const;
     bool isMidiNoteMapped(int mn) const;
+
+    int midiNoteForNoteName(std::string noteName, int octave) const;
+    std::string noteNameForScalePosition(int scalePosition) const;
 
     // For convenience, the scale and mapping used to construct this are kept as public copies
     Scale scale;
     KeyboardMapping keyboardMapping;
+    NotationMapping notationMapping;
 
   private:
     std::array<double, N> ptable, lptable;

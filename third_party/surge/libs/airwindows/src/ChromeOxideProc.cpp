@@ -49,8 +49,8 @@ void ChromeOxide::processReplacing(float **inputs, float **outputs, VstInt32 sam
 
     while (--sampleFrames >= 0)
     {
-        long double inputSampleL = *in1;
-        long double inputSampleR = *in2;
+        double inputSampleL = *in1;
+        double inputSampleR = *in2;
         if (fabs(inputSampleL) < 1.18e-37)
             inputSampleL = fpd * 1.18e-37;
         if (fabs(inputSampleR) < 1.18e-37)
@@ -178,12 +178,12 @@ void ChromeOxide::processReplacing(float **inputs, float **outputs, VstInt32 sam
         fpd ^= fpd << 13;
         fpd ^= fpd >> 17;
         fpd ^= fpd << 5;
-        inputSampleL += ((double(fpd) - uint32_t(0x7fffffff)) * 5.5e-36l * pow(2, expon + 62));
+        inputSampleL += ((double(fpd) - uint32_t(0x7fffffff)) * 5.5e-36 * pow(2, expon + 62));
         frexpf((float)inputSampleR, &expon);
         fpd ^= fpd << 13;
         fpd ^= fpd >> 17;
         fpd ^= fpd << 5;
-        inputSampleR += ((double(fpd) - uint32_t(0x7fffffff)) * 5.5e-36l * pow(2, expon + 62));
+        inputSampleR += ((double(fpd) - uint32_t(0x7fffffff)) * 5.5e-36 * pow(2, expon + 62));
         // end 32 bit stereo floating point dither
 
         *out1 = inputSampleL;
@@ -234,8 +234,8 @@ void ChromeOxide::processDoubleReplacing(double **inputs, double **outputs, VstI
 
     while (--sampleFrames >= 0)
     {
-        long double inputSampleL = *in1;
-        long double inputSampleR = *in2;
+        double inputSampleL = *in1;
+        double inputSampleR = *in2;
         if (fabs(inputSampleL) < 1.18e-43)
             inputSampleL = fpd * 1.18e-43;
         if (fabs(inputSampleR) < 1.18e-43)
@@ -363,12 +363,12 @@ void ChromeOxide::processDoubleReplacing(double **inputs, double **outputs, VstI
         fpd ^= fpd << 13;
         fpd ^= fpd >> 17;
         fpd ^= fpd << 5;
-        inputSampleL += ((double(fpd) - uint32_t(0x7fffffff)) * 1.1e-44l * pow(2, expon + 62));
+        inputSampleL += ((double(fpd) - uint32_t(0x7fffffff)) * 1.1e-44 * pow(2, expon + 62));
         frexp((double)inputSampleR, &expon);
         fpd ^= fpd << 13;
         fpd ^= fpd >> 17;
         fpd ^= fpd << 5;
-        inputSampleR += ((double(fpd) - uint32_t(0x7fffffff)) * 1.1e-44l * pow(2, expon + 62));
+        inputSampleR += ((double(fpd) - uint32_t(0x7fffffff)) * 1.1e-44 * pow(2, expon + 62));
         // end 64 bit stereo floating point dither
 
         *out1 = inputSampleL;

@@ -29,29 +29,70 @@
 
 namespace sst::basic_blocks::modulators
 {
-
+enum DPhaseStrategies
+{
+    /*
+     * SR Provider provides envelope_rate_linear_nowrap(f) = blockSize * 2^-f / sampleRate
+     * and we scale into units in the 2^x space
+     */
+    ENVTIME_2TWOX,
+    /*
+     * SRProvider isn't consulted. Instead we use an exp table (probably. For now use exp)
+     */
+    ENVTIME_EXP
+};
 struct TenSecondRange
 {
     // 0.0039s -> 10s
+    static constexpr DPhaseStrategies phaseStrategy{ENVTIME_2TWOX};
     static constexpr float etMin{-8}, etMax{3.32192809489};
 };
 
 struct ThirtyTwoSecondRange
 {
     // 0.0039s -> 32s
+    static constexpr DPhaseStrategies phaseStrategy{ENVTIME_2TWOX};
     static constexpr float etMin{-8}, etMax{5};
 };
 
 struct TwoMinuteRange
 {
     // 0.0039s -> 120s
+    static constexpr DPhaseStrategies phaseStrategy{ENVTIME_2TWOX};
     static constexpr float etMin{-8}, etMax{6.90689059561};
+};
+
+struct TwentyFiveSecondExp
+{
+    static constexpr DPhaseStrategies phaseStrategy{ENVTIME_EXP};
+    static constexpr double A{0.6931471824646}, B{10.1267113685608}, C{-2.0}, D{1000.0};
 };
 
 template <int BLOCK_SIZE, typename RangeProvider> struct DiscreteStagesEnvelope
 {
-    static constexpr float etMin{RangeProvider::etMin}, etMax{RangeProvider::etMax},
-        etScale{etMax - etMin};
+    static constexpr float etminV()
+    {
+        if constexpr (RangeProvider::phaseStrategy == ENVTIME_2TWOX)
+        {
+            return RangeProvider::etMin;
+        }
+        else
+        {
+            return 0.f;
+        }
+    }
+    static constexpr float etmaxV()
+    {
+        if constexpr (RangeProvider::phaseStrategy == ENVTIME_2TWOX)
+        {
+            return RangeProvider::etMax;
+        }
+        else
+        {
+            return 1.f;
+        }
+    }
+    static constexpr float etMin{etminV()}, etMax{etmaxV()}, etScale{etMax - etMin};
 
     static_assert((BLOCK_SIZE >= 8) & !(BLOCK_SIZE & (BLOCK_SIZE - 1)),
                   "Block size must be power of 2 8 or above.");
@@ -76,9 +117,9 @@ template <int BLOCK_SIZE, typename RangeProvider> struct DiscreteStagesEnvelope
     {
         s_delay, // skipped in ADSR
         s_attack,
+        s_hold,
         s_decay,   // Skipped in DAHD
         s_sustain, // Ignored in DAHD
-        s_hold,
         s_release,
         s_analog_residual_decay,
         s_analog_residual_release,
@@ -178,6 +219,17 @@ template <int BLOCK_SIZE, typename RangeProvider> struct DiscreteStagesEnvelope
         current = 0;
     }
 
+    void updateBlockToNoCube(float target)
+    {
+        float dO = (target - outBlock0) * BLOCK_SIZE_INV;
+        for (int i = 0; i < BLOCK_SIZE; ++i)
+        {
+            outputCache[i] = outBlock0 + dO * i;
+        }
+        outBlock0 = target;
+        current = 0;
+    }
+
     void step()
     {
         output = outputCache[current];
@@ -198,9 +250,28 @@ template <int BLOCK_SIZE, typename RangeProvider> struct DiscreteStagesEnvelope
         memset(outputCacheCubed, 0, sizeof(outputCacheCubed));
     }
 
-    float rateFrom01(float r01) { return r01 * etScale + etMin; }
-    float rateTo01(float r) { return (r - etMin) / etScale; }
-    float deltaTo01(float d) { return d / etScale; }
+    float rateFrom01(float r01)
+    {
+        // EXP works entirely in normalized params
+        if constexpr (RangeProvider::phaseStrategy == DPhaseStrategies::ENVTIME_EXP)
+            return r01;
+        else
+            return r01 * etScale + etMin;
+    }
+    float rateTo01(float r)
+    {
+        if constexpr (RangeProvider::phaseStrategy == DPhaseStrategies::ENVTIME_EXP)
+            return r;
+        else
+            return (r - etMin) / etScale;
+    }
+    float deltaTo01(float d)
+    {
+        if constexpr (RangeProvider::phaseStrategy == DPhaseStrategies::ENVTIME_EXP)
+            return d;
+        else
+            return d / etScale;
+    }
 };
 } // namespace sst::basic_blocks::modulators
 

@@ -71,15 +71,20 @@ enum DefaultKey
     InitialPatchCategoryType,
     AppendOriginalPatchBy,
 
+    EnablePatchBackups,
+    PatchBackupInterval,
+
     OverrideTuningOnPatchLoad,
     OverrideMappingOnPatchLoad,
     OverrideTempoOnPatchLoad,
+    DefaultTransposeByTuningPeriod,
 
     RememberTabPositionsPerScene,
     RestoreMSEGSnapFromPatch,
     ActivateExtraOutputs, // TODO: remove in XT2
     PatchJogWraparound,
     RetainPatchSearchboxAfterLoad,
+    RetriggerHeldNotesOnPatchChange,
     PromptToLoadOverDirtyPatch,
     TabKeyArmsModulators, // TODO: remove in XT2
     UseKeyboardShortcuts_Plugin,
@@ -89,11 +94,15 @@ enum DefaultKey
     UseNarratorAnnouncementsForPatchTypeahead,
     ExpandModMenusWithSubMenus,
     FocusModEditorAfterAddModulationFrom,
+    NeverMoveKeyboardFocus,
     ShowVirtualKeyboard_Plugin,
     ShowVirtualKeyboard_Standalone,
+    VirtualKeyboardClickSetsVelocity,
     VirtualKeyboardLayout,
+    UseSoftwareRenderer,
 
     MPEPitchBendRange,
+    MPETimbreIsUnipolar,
     PitchSmoothingMode,
     UseCh2Ch3ToPlayScenesIndividually,
     MenuBasedMIDILearnChannel,
@@ -111,10 +120,10 @@ enum DefaultKey
     LastSCLPath,
     LastKBMPath,
     LastWavetablePath,
+    LastIRPath,
     LastPatchPath,
 
     PromptToActivateShortcutsOnAccKeypress,
-    PromptToActivateCategoryAndPatchOnKeypress,
 
     TuningPolarGraphMode,
 
@@ -123,6 +132,7 @@ enum DefaultKey
     ModlistOverlayLocation,
     MSEGOverlayLocation,
     FormulaOverlayLocation,
+    WTScriptOverlayLocation,
     WSAnalysisOverlayLocation,
     FilterAnalysisOverlayLocation,
     OscilloscopeOverlayLocation,
@@ -131,6 +141,7 @@ enum DefaultKey
     ModlistOverlayLocationTearOut,
     MSEGOverlayLocationTearOut,
     FormulaOverlayLocationTearOut,
+    WTScriptOverlayLocationTearOut,
     WSAnalysisOverlayLocationTearOut,
     FilterAnalysisOverlayLocationTearOut,
     OscilloscopeOverlayLocationTearOut,
@@ -139,6 +150,7 @@ enum DefaultKey
     ModlistOverlaySizeTearOut,
     MSEGOverlaySizeTearOut,
     FormulaOverlaySizeTearOut,
+    WTScriptOverlaySizeTearOut,
     WSAnalysisOverlaySizeTearOut,
     FilterAnalysisOverlaySizeTearOut,
     OscilloscopeOverlaySizeTearOut,
@@ -147,6 +159,7 @@ enum DefaultKey
     ModlistOverlayTearOutAlwaysOnTop,
     MSEGOverlayTearOutAlwaysOnTop,
     FormulaOverlayTearOutAlwaysOnTop,
+    WTScriptOverlayTearOutAlwaysOnTop,
     WSAnalysisOverlayTearOutAlwaysOnTop,
     FilterAnalysisOverlayTearOutAlwaysOnTop,
     OscilloscopeOverlayTearOutAlwaysOnTop,
@@ -155,6 +168,7 @@ enum DefaultKey
     ModlistOverlayTearOutAlwaysOnTop_Plugin,
     MSEGOverlayTearOutAlwaysOnTop_Plugin,
     FormulaOverlayTearOutAlwaysOnTop_Plugin,
+    WTScriptOverlayTearOutAlwaysOnTop_Plugin,
     WSAnalysisOverlayTearOutAlwaysOnTop_Plugin,
     FilterAnalysisOverlayTearOutAlwaysOnTop_Plugin,
     OscilloscopeOverlayTearOutAlwaysOnTop_Plugin,

@@ -722,7 +722,11 @@ template <size_t blockSize> inline void blockabs(float *src)
     }
 }
 
-inline int32_t super_simple_noise(int32_t last) { return last * 1103515245 + 12345; }
+// step unsigned so the LCG wrap is defined rather than signed overflow
+inline int32_t super_simple_noise(int32_t last)
+{
+    return (int32_t)((uint32_t)last * 1103515245u + 12345u);
+}
 template <size_t blockSize> inline void noise(float &last, float *__restrict dst)
 {
     int32_t temp alignas(16)[blockSize] = {};
@@ -814,12 +818,14 @@ template <typename FXConfig> struct Bonsai : core::EffectTemplateBase<FXConfig>
     };
 
     static constexpr int numParams{b_num_params};
-    static constexpr const char *effectName{"bonsai"};
+    static constexpr const char *streamingName{"bonsai"};
+    static constexpr const char *displayName{"Bonsai"};
 
     Bonsai(typename FXConfig::GlobalStorage *s, typename FXConfig::EffectStorage *e,
            typename FXConfig::ValueStorage *p)
         : core::EffectTemplateBase<FXConfig>(s, e, p)
     {
+        static_assert(core::ValidEffect<Bonsai>);
     }
 
     void initialize();
@@ -846,13 +852,14 @@ template <typename FXConfig> struct Bonsai : core::EffectTemplateBase<FXConfig>
 
     void suspendProcessing() { initialize(); }
     int getRingoutDecay() const { return ringout_value; }
+    size_t silentSamplesLength() const { return 10; }
     void onSampleRateChanged() { initialize(); }
 
     basic_blocks::params::ParamMetaData paramAt(int idx) const
     {
         assert(idx >= 0 && idx < numParams);
         using pmd = basic_blocks::params::ParamMetaData;
-        auto result = pmd().withName("Unknown " + std::to_string(idx));
+        auto result = pmd();
 
         switch ((b_params)idx)
         {
@@ -895,7 +902,7 @@ template <typename FXConfig> struct Bonsai : core::EffectTemplateBase<FXConfig>
         case b_num_params:
             throw std::logic_error("getParam called with num_params");
         }
-        return result;
+        return result.withName("Unknown " + std::to_string(idx));
     }
 
     int ringout_value = -1;
@@ -929,6 +936,15 @@ template <typename FXConfig> struct Bonsai : core::EffectTemplateBase<FXConfig>
     float coef8000{0.f};
     float coef11000{0.f};
     float coef22000{0.f};
+
+  public:
+    static constexpr int16_t streamingVersion{1};
+    static void remapParametersForStreamingVersion(int16_t streamedFrom, float *const param)
+    {
+        // base implementation - we have never updated streaming
+        // input is parameters from stream version
+        assert(streamedFrom == 1);
+    }
 };
 
 template <typename FXConfig> inline void Bonsai<FXConfig>::initialize()

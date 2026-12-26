@@ -1,7 +1,22 @@
-#ifndef SST_FILTERS_HALFRATEFILTER_H
-#define SST_FILTERS_HALFRATEFILTER_H
+/*
+ * sst-filters - A header-only collection of SIMD filter
+ * implementations by the Surge Synth Team
+ *
+ * Copyright 2019-2025, various authors, as described in the GitHub
+ * transaction log.
+ *
+ * sst-filters is released under the Gnu General Public Licens
+ * version 3 or later. Some of the filters in this package
+ * originated in the version of Surge open sourced in 2018.
+ *
+ * All source in sst-filters available at
+ * https://github.com/surge-synthesizer/sst-filters
+ */
+#ifndef INCLUDE_SST_FILTERS_HALFRATEFILTER_H
+#define INCLUDE_SST_FILTERS_HALFRATEFILTER_H
 
 #include <cstdint>
+#include <cmath>
 #include "sst/utilities/globals.h"
 
 namespace sst::filters::HalfRate
@@ -14,16 +29,16 @@ class alignas(16) HalfRateFilter
 {
   private:
     // Remember leave these first so they stay aligned
-    __m128 va[halfrate_max_M];
-    __m128 vx0[halfrate_max_M];
-    __m128 vx1[halfrate_max_M];
-    __m128 vx2[halfrate_max_M];
-    __m128 vy0[halfrate_max_M];
-    __m128 vy1[halfrate_max_M];
-    __m128 vy2[halfrate_max_M];
-    __m128 oldout;
+    SIMD_M128 va[halfrate_max_M];
+    SIMD_M128 vx0[halfrate_max_M];
+    SIMD_M128 vx1[halfrate_max_M];
+    SIMD_M128 vx2[halfrate_max_M];
+    SIMD_M128 vy0[halfrate_max_M];
+    SIMD_M128 vy1[halfrate_max_M];
+    SIMD_M128 vy2[halfrate_max_M];
+    SIMD_M128 oldout;
 
-    const __m128 half = _mm_set_ps1(0.5f);
+    const SIMD_M128 half = SIMD_MM(set_ps1)(0.5f);
 
   public:
     /**
@@ -33,7 +48,7 @@ class alignas(16) HalfRateFilter
      * @param steep Steepness. Set false for softer slopes, more attenuation and less stopband
      * ripple
      */
-    HalfRateFilter(int M, bool steep)
+    HalfRateFilter(uint32_t M, bool steep)
     {
         assert(!(M > halfrate_max_M));
         this->M = M;
@@ -44,30 +59,30 @@ class alignas(16) HalfRateFilter
 
     void process_block(float *floatL, float *floatR, int nsamples)
     {
-        __m128 *__restrict L = (__m128 *)floatL;
-        __m128 *__restrict R = (__m128 *)floatR;
-        __m128 o[hr_BLOCK_SIZE];
+        SIMD_M128 *__restrict L = (SIMD_M128 *)floatL;
+        SIMD_M128 *__restrict R = (SIMD_M128 *)floatR;
+        SIMD_M128 o[hr_BLOCK_SIZE];
         auto N = nsamples;
         // fill the buffer with interleaved stereo samples
         for (int k = 0; k < N; k += 4)
         {
             //[o3,o2,o1,o0] = [L0,L0,R0,R0]
-            o[k] = _mm_shuffle_ps(L[k >> 2], R[k >> 2], _MM_SHUFFLE(0, 0, 0, 0));
-            o[k + 1] = _mm_shuffle_ps(L[k >> 2], R[k >> 2], _MM_SHUFFLE(1, 1, 1, 1));
-            o[k + 2] = _mm_shuffle_ps(L[k >> 2], R[k >> 2], _MM_SHUFFLE(2, 2, 2, 2));
-            o[k + 3] = _mm_shuffle_ps(L[k >> 2], R[k >> 2], _MM_SHUFFLE(3, 3, 3, 3));
+            o[k] = SIMD_MM(shuffle_ps)(L[k >> 2], R[k >> 2], SIMD_MM_SHUFFLE(0, 0, 0, 0));
+            o[k + 1] = SIMD_MM(shuffle_ps)(L[k >> 2], R[k >> 2], SIMD_MM_SHUFFLE(1, 1, 1, 1));
+            o[k + 2] = SIMD_MM(shuffle_ps)(L[k >> 2], R[k >> 2], SIMD_MM_SHUFFLE(2, 2, 2, 2));
+            o[k + 3] = SIMD_MM(shuffle_ps)(L[k >> 2], R[k >> 2], SIMD_MM_SHUFFLE(3, 3, 3, 3));
         }
 
         // process filters
-        for (int j = 0; j < M; j++)
+        for (auto j = 0U; j < M; j++)
         {
-            __m128 tx0 = vx0[j];
-            __m128 tx1 = vx1[j];
-            __m128 tx2 = vx2[j];
-            __m128 ty0 = vy0[j];
-            __m128 ty1 = vy1[j];
-            __m128 ty2 = vy2[j];
-            __m128 ta = va[j];
+            auto tx0 = vx0[j];
+            auto tx1 = vx1[j];
+            auto tx2 = vx2[j];
+            auto ty0 = vy0[j];
+            auto ty1 = vy1[j];
+            auto ty2 = vy2[j];
+            auto ta = va[j];
 
             for (int k = 0; k < N; k += 2)
             {
@@ -79,7 +94,7 @@ class alignas(16) HalfRateFilter
                 ty2 = ty1;
                 ty1 = ty0;
                 // allpass filter 1
-                ty0 = _mm_add_ps(tx2, _mm_mul_ps(_mm_sub_ps(tx0, ty2), ta));
+                ty0 = SIMD_MM(add_ps)(tx2, SIMD_MM(mul_ps)(SIMD_MM(sub_ps)(tx0, ty2), ta));
                 o[k] = ty0;
 
                 // shuffle inputs
@@ -90,7 +105,7 @@ class alignas(16) HalfRateFilter
                 ty2 = ty1;
                 ty1 = ty0;
                 // allpass filter 1
-                ty0 = _mm_add_ps(tx2, _mm_mul_ps(_mm_sub_ps(tx0, ty2), ta));
+                ty0 = SIMD_MM(add_ps)(tx2, SIMD_MM(mul_ps)(SIMD_MM(sub_ps)(tx0, ty2), ta));
                 o[k + 1] = ty0;
             }
             vx0[j] = tx0;
@@ -121,40 +136,41 @@ class alignas(16) HalfRateFilter
 
         float *fL = (float *)L;
         float *fR = (float *)R;
-        __m128 faR = _mm_setzero_ps();
-        __m128 fbR = _mm_setzero_ps();
+        auto faR = SIMD_MM(setzero_ps)();
+        auto fbR = SIMD_MM(setzero_ps)();
 
         for (int k = 0; k < N; k++)
         {
             //	const double output=(filter_a.process(input)+oldout)*0.5;
             //	oldout=filter_b.process(input);
 
-            __m128 vL = _mm_add_ss(o[k], oldout);
-            vL = _mm_mul_ss(vL, half);
-            _mm_store_ss(&fL[k], vL);
+            auto vL = SIMD_MM(add_ss)(o[k], oldout);
+            vL = SIMD_MM(mul_ss)(vL, half);
+            SIMD_MM(store_ss)(&fL[k], vL);
 
-            faR = _mm_movehl_ps(faR, o[k]);
-            fbR = _mm_movehl_ps(fbR, oldout);
+            faR = SIMD_MM(movehl_ps)(faR, o[k]);
+            fbR = SIMD_MM(movehl_ps)(fbR, oldout);
 
-            __m128 vR = _mm_add_ss(faR, fbR);
-            vR = _mm_mul_ss(vR, half);
-            _mm_store_ss(&fR[k], vR);
+            auto vR = SIMD_MM(add_ss)(faR, fbR);
+            vR = SIMD_MM(mul_ss)(vR, half);
+            SIMD_MM(store_ss)(&fR[k], vR);
 
-            oldout = _mm_shuffle_ps(o[k], o[k], _MM_SHUFFLE(3, 3, 1, 1));
+            oldout = SIMD_MM(shuffle_ps)(o[k], o[k], SIMD_MM_SHUFFLE(3, 3, 1, 1));
         }
     }
+
     void process_block_D2(float *floatL, float *floatR, int nsamples, float *outL = 0,
                           float *outR = 0) // process in-place. the new block will be half the size
     {
-        __m128 *L = (__m128 *)floatL;
-        __m128 *R = (__m128 *)floatR;
-        __m128 o[hr_BLOCK_SIZE];
+        auto *L = (SIMD_M128 *)floatL;
+        auto *R = (SIMD_M128 *)floatR;
+        SIMD_M128 o[hr_BLOCK_SIZE];
 
         /*
          * fill the buffer with interleaved stereo samples by rotating the
          * input simd-in-time a bit
          *
-         * _mm_shuffle_ps(a,b,_MM_SHUFFLE(i,j,k,l)) returns a[i], a[j], b[k], b[l]
+         * SIMD_MM(shuffle_ps)(a,b,SIMD_MM_SHUFFLE(i,j,k,l)) returns a[i], a[j], b[k], b[l]
          *
          * So this loop makes o look like the rotation of L and R. That is
          *
@@ -164,10 +180,10 @@ class alignas(16) HalfRateFilter
          */
         for (int k = 0; k < nsamples; k += 4)
         {
-            o[k] = _mm_shuffle_ps(L[k >> 2], R[k >> 2], _MM_SHUFFLE(0, 0, 0, 0));
-            o[k + 1] = _mm_shuffle_ps(L[k >> 2], R[k >> 2], _MM_SHUFFLE(1, 1, 1, 1));
-            o[k + 2] = _mm_shuffle_ps(L[k >> 2], R[k >> 2], _MM_SHUFFLE(2, 2, 2, 2));
-            o[k + 3] = _mm_shuffle_ps(L[k >> 2], R[k >> 2], _MM_SHUFFLE(3, 3, 3, 3));
+            o[k] = SIMD_MM(shuffle_ps)(L[k >> 2], R[k >> 2], SIMD_MM_SHUFFLE(0, 0, 0, 0));
+            o[k + 1] = SIMD_MM(shuffle_ps)(L[k >> 2], R[k >> 2], SIMD_MM_SHUFFLE(1, 1, 1, 1));
+            o[k + 2] = SIMD_MM(shuffle_ps)(L[k >> 2], R[k >> 2], SIMD_MM_SHUFFLE(2, 2, 2, 2));
+            o[k + 3] = SIMD_MM(shuffle_ps)(L[k >> 2], R[k >> 2], SIMD_MM_SHUFFLE(3, 3, 3, 3));
         }
 
         /*
@@ -181,7 +197,7 @@ class alignas(16) HalfRateFilter
          * Then y2 = y1, y1 = y0 and y0 = x2 + (x0-y2) * a
          *
          * Then o = y0. Fine. But what's that filter step doing. Basically it is saying for each
-         * L and R pair we get two AllPass updates. So expanding the vector you get
+         * L and R pair we get two Allpass updates. So expanding the vector you get
          *
          * 0: y0_0 = x2_0 + (L - y2_0) + B
          * 1: y0_0 = x2_0 + (L - y2_0) + A
@@ -191,18 +207,18 @@ class alignas(16) HalfRateFilter
          * So at the end of this loop for each order, the 'o' array will be filled
          * with the cascade of coefficient B or A all passes and will be in order
          *
-         * o_i: AllPassCascade_B(L_i), AllPassCascade_A(L_i), AllPassCascade_B(R_i),
-         * AllPassCascade_A(R_i)
+         * o_i: AllpassCascade_B(L_i), AllpassCascade_A(L_i), AllpassCascade_B(R_i),
+         * AllpassCascade_A(R_i)
          */
-        for (int j = 0; j < M; j++)
+        for (auto j = 0U; j < M; j++)
         {
-            __m128 tx0 = vx0[j];
-            __m128 tx1 = vx1[j];
-            __m128 tx2 = vx2[j];
-            __m128 ty0 = vy0[j];
-            __m128 ty1 = vy1[j];
-            __m128 ty2 = vy2[j];
-            __m128 ta = va[j];
+            auto tx0 = vx0[j];
+            auto tx1 = vx1[j];
+            auto tx2 = vx2[j];
+            auto ty0 = vy0[j];
+            auto ty1 = vy1[j];
+            auto ty2 = vy2[j];
+            auto ta = va[j];
 
             // Why is this loop hand-unrolled?
             for (int k = 0; k < nsamples; k += 2)
@@ -215,7 +231,7 @@ class alignas(16) HalfRateFilter
                 ty2 = ty1;
                 ty1 = ty0;
                 // allpass filter 1
-                ty0 = _mm_add_ps(tx2, _mm_mul_ps(_mm_sub_ps(tx0, ty2), ta));
+                ty0 = SIMD_MM(add_ps)(tx2, SIMD_MM(mul_ps)(SIMD_MM(sub_ps)(tx0, ty2), ta));
                 o[k] = ty0;
 
                 // shuffle inputs
@@ -226,7 +242,7 @@ class alignas(16) HalfRateFilter
                 ty2 = ty1;
                 ty1 = ty0;
                 // allpass filter 1
-                ty0 = _mm_add_ps(tx2, _mm_mul_ps(_mm_sub_ps(tx0, ty2), ta));
+                ty0 = SIMD_MM(add_ps)(tx2, SIMD_MM(mul_ps)(SIMD_MM(sub_ps)(tx0, ty2), ta));
                 o[k + 1] = ty0;
             }
             vx0[j] = tx0;
@@ -237,20 +253,20 @@ class alignas(16) HalfRateFilter
             vy2[j] = ty2;
         }
 
-        __m128 aR = _mm_setzero_ps();
-        __m128 bR = _mm_setzero_ps();
-        __m128 cR = _mm_setzero_ps();
-        __m128 dR = _mm_setzero_ps();
+        auto aR = SIMD_MM(setzero_ps)();
+        auto bR = SIMD_MM(setzero_ps)();
+        auto cR = SIMD_MM(setzero_ps)();
+        auto dR = SIMD_MM(setzero_ps)();
 
         if (outL)
-            L = (__m128 *)outL;
+            L = (SIMD_M128 *)outL;
         if (outR)
-            R = (__m128 *)outR;
+            R = (SIMD_M128 *)outR;
 
         /*
          * OK so now we have all the filtered signals we want to reconstruct the output.
          * This is basically the sample selection stage. To read this code you need
-         * to remember that _mm_movehl_ps(a,b) results in b[3], b[4], a[3], a[4] as the
+         * to remember that SIMD_MM(movehl_ps)(a,b) results in b[3], b[4], a[3], a[4] as the
          * simd output.
          *
          * The code had this comment
@@ -260,29 +276,29 @@ class alignas(16) HalfRateFilter
          *
          * atop this code
          *
-         * __m128 tL0 = _mm_shuffle_ps(o[k], o[k], _MM_SHUFFLE(1, 1, 1, 1));
-         * __m128 tR0 = _mm_shuffle_ps(o[k], o[k], _MM_SHUFFLE(3, 3, 3, 3));
-         * __m128 aL = _mm_add_ss(tL0, o[k + 1]);
-         * aR = _mm_movehl_ps(aR, o[k + 1]);
-         * aR = _mm_add_ss(aR, tR0);
+         * auto tL0 = SIMD_MM(shuffle_ps)(o[k], o[k], SIMD_MM_SHUFFLE(1, 1, 1, 1));
+         * auto tR0 = SIMD_MM(shuffle_ps)(o[k], o[k], SIMD_MM_SHUFFLE(3, 3, 3, 3));
+         * auto aL = SIMD_MM(add_ss)(tL0, o[k + 1]);
+         * aR = SIMD_MM(movehl_ps)(aR, o[k + 1]);
+         * aR = SIMD_MM(add_ss)(aR, tR0);
          *
          * So can we make that tie out? Remembering o now has the for B_L A_L, B_R, A_R
          *
-         * So tL0 = _mm_shuffle_ps(o[k], o[k], 11111)
+         * So tL0 = SIMD_MM(shuffle_ps)(o[k], o[k], 11111)
          * or tL0 = o[k][1] in every slot or tl0 is A_L across the board at sample k.
          * Similarly tR0 = A_R across the board at sample K.
          *
-         * Now recall _mm_add_ss(a,b) gives you (a[0]+b[0], a[1], a[2], a[3]) so now we do
+         * Now recall SIMD_MM(add_ss)(a,b) gives you (a[0]+b[0], a[1], a[2], a[3]) so now we do
          *
-         * __m128 aL = _mm_add_ss(tL0, o[k + 1]);
+         * auto aL = SIMD_MM(add_ss)(tL0, o[k + 1]);
          * aL = (A_L[k] + B_L[k+1], A_L[k],  A_L[k], A_L[k]);
          *
          * Now
          *
-         * aR = _mm_movehl_ps(aR, o[k + 1]);
+         * aR = SIMD_MM(movehl_ps)(aR, o[k + 1]);
          * aR = B_R[k+1], A_R[k+1], aR[3], aR[4]
          *
-         * aR = _mm_add_ss(aR, tR0) or
+         * aR = SIMD_MM(add_ss)(aR, tR0) or
          * aR = (A_R[k] + B_R[k+1], A_R[k+1], aR[3], aR[4])
          *
          * (At this point I'm suspecting that the rest of the SIMD registeres in A wont matter)
@@ -292,14 +308,14 @@ class alignas(16) HalfRateFilter
          *
          * So once those stages are assembled we do this
          *
-         * aL = _mm_movelh_ps(aL, bL);
-         * cL = _mm_movelh_ps(cL, dL);
-         * L[k >> 3] = _mm_shuffle_ps(aL, cL, _MM_SHUFFLE(2, 0, 2, 0));
+         * aL = SIMD_MM(movelh_ps)(aL, bL);
+         * cL = SIMD_MM(movelh_ps)(cL, dL);
+         * L[k >> 3] = SIMD_MM(shuffle_ps)(aL, cL, SIMD_MM_SHUFFLE(2, 0, 2, 0));
          *
          * And similarly for R. So what's that doing. So first of all _mm_novelh_ps [note lh
          * not hl] has signatlre
          *
-         * _mm_movelh_ps(a,b) = a[0],a[1],b[0],b[1]
+         * SIMD_MM(movelh_ps)(a,b) = a[0],a[1],b[0],b[1]
          *
          * so this sets
          *
@@ -328,78 +344,79 @@ class alignas(16) HalfRateFilter
             /*	const double output=(filter_a.process(input)+oldout)*0.5;
             oldout=filter_b.process(input);*/
 
-            __m128 tL0 = _mm_shuffle_ps(o[k], o[k], _MM_SHUFFLE(1, 1, 1, 1));
-            __m128 tR0 = _mm_shuffle_ps(o[k], o[k], _MM_SHUFFLE(3, 3, 3, 3));
-            __m128 aL = _mm_add_ss(tL0, o[k + 1]);
-            aR = _mm_movehl_ps(aR, o[k + 1]);
-            aR = _mm_add_ss(aR, tR0);
+            auto tL0 = SIMD_MM(shuffle_ps)(o[k], o[k], SIMD_MM_SHUFFLE(1, 1, 1, 1));
+            auto tR0 = SIMD_MM(shuffle_ps)(o[k], o[k], SIMD_MM_SHUFFLE(3, 3, 3, 3));
+            auto aL = SIMD_MM(add_ss)(tL0, o[k + 1]);
+            aR = SIMD_MM(movehl_ps)(aR, o[k + 1]);
+            aR = SIMD_MM(add_ss)(aR, tR0);
 
-            tL0 = _mm_shuffle_ps(o[k + 2], o[k + 2], _MM_SHUFFLE(1, 1, 1, 1));
-            tR0 = _mm_shuffle_ps(o[k + 2], o[k + 2], _MM_SHUFFLE(3, 3, 3, 3));
-            __m128 bL = _mm_add_ss(tL0, o[k + 3]);
-            bR = _mm_movehl_ps(aR, o[k + 3]);
-            bR = _mm_add_ss(bR, tR0);
+            tL0 = SIMD_MM(shuffle_ps)(o[k + 2], o[k + 2], SIMD_MM_SHUFFLE(1, 1, 1, 1));
+            tR0 = SIMD_MM(shuffle_ps)(o[k + 2], o[k + 2], SIMD_MM_SHUFFLE(3, 3, 3, 3));
+            auto bL = SIMD_MM(add_ss)(tL0, o[k + 3]);
+            bR = SIMD_MM(movehl_ps)(aR, o[k + 3]);
+            bR = SIMD_MM(add_ss)(bR, tR0);
 
-            tL0 = _mm_shuffle_ps(o[k + 4], o[k + 4], _MM_SHUFFLE(1, 1, 1, 1));
-            tR0 = _mm_shuffle_ps(o[k + 4], o[k + 4], _MM_SHUFFLE(3, 3, 3, 3));
-            __m128 cL = _mm_add_ss(tL0, o[k + 5]);
-            cR = _mm_movehl_ps(cR, o[k + 5]);
-            cR = _mm_add_ss(cR, tR0);
+            tL0 = SIMD_MM(shuffle_ps)(o[k + 4], o[k + 4], SIMD_MM_SHUFFLE(1, 1, 1, 1));
+            tR0 = SIMD_MM(shuffle_ps)(o[k + 4], o[k + 4], SIMD_MM_SHUFFLE(3, 3, 3, 3));
+            auto cL = SIMD_MM(add_ss)(tL0, o[k + 5]);
+            cR = SIMD_MM(movehl_ps)(cR, o[k + 5]);
+            cR = SIMD_MM(add_ss)(cR, tR0);
 
-            tL0 = _mm_shuffle_ps(o[k + 6], o[k + 6], _MM_SHUFFLE(1, 1, 1, 1));
-            tR0 = _mm_shuffle_ps(o[k + 6], o[k + 6], _MM_SHUFFLE(3, 3, 3, 3));
-            __m128 dL = _mm_add_ss(tL0, o[k + 7]);
-            dR = _mm_movehl_ps(dR, o[k + 7]);
-            dR = _mm_add_ss(dR, tR0);
+            tL0 = SIMD_MM(shuffle_ps)(o[k + 6], o[k + 6], SIMD_MM_SHUFFLE(1, 1, 1, 1));
+            tR0 = SIMD_MM(shuffle_ps)(o[k + 6], o[k + 6], SIMD_MM_SHUFFLE(3, 3, 3, 3));
+            auto dL = SIMD_MM(add_ss)(tL0, o[k + 7]);
+            dR = SIMD_MM(movehl_ps)(dR, o[k + 7]);
+            dR = SIMD_MM(add_ss)(dR, tR0);
 
-            aL = _mm_movelh_ps(aL, bL);
-            cL = _mm_movelh_ps(cL, dL);
-            aR = _mm_movelh_ps(aR, bR);
-            cR = _mm_movelh_ps(cR, dR);
+            aL = SIMD_MM(movelh_ps)(aL, bL);
+            cL = SIMD_MM(movelh_ps)(cL, dL);
+            aR = SIMD_MM(movelh_ps)(aR, bR);
+            cR = SIMD_MM(movelh_ps)(cR, dR);
 
-            L[k >> 3] = _mm_shuffle_ps(aL, cL, _MM_SHUFFLE(2, 0, 2, 0));
-            R[k >> 3] = _mm_shuffle_ps(aR, cR, _MM_SHUFFLE(2, 0, 2, 0));
+            L[k >> 3] = SIMD_MM(shuffle_ps)(aL, cL, SIMD_MM_SHUFFLE(2, 0, 2, 0));
+            R[k >> 3] = SIMD_MM(shuffle_ps)(aR, cR, SIMD_MM_SHUFFLE(2, 0, 2, 0));
 
             // optional: *=0.5;
-            const __m128 half = _mm_set_ps1(0.5f);
-            L[k >> 3] = _mm_mul_ps(L[k >> 3], half);
-            R[k >> 3] = _mm_mul_ps(R[k >> 3], half);
+            const auto half = SIMD_MM(set_ps1)(0.5f);
+            L[k >> 3] = SIMD_MM(mul_ps)(L[k >> 3], half);
+            R[k >> 3] = SIMD_MM(mul_ps)(R[k >> 3], half);
         }
     }
 
-    void process_block_U2(float *floatL_in, float *floatR_in, float *floatL, float *floatR,
-                          int nsamples)
+    template <bool factorOfTwo>
+    void process_block_U2_impl(float *floatL_in, float *floatR_in, float *floatL, float *floatR,
+                               int nsamples)
     {
-        __m128 *L = (__m128 *)floatL;
-        __m128 *R = (__m128 *)floatR;
-        __m128 *L_in = (__m128 *)floatL_in;
-        __m128 *R_in = (__m128 *)floatR_in;
+        auto *L = (SIMD_M128 *)floatL;
+        auto *R = (SIMD_M128 *)floatR;
+        auto *L_in = (SIMD_M128 *)floatL_in;
+        auto *R_in = (SIMD_M128 *)floatR_in;
 
-        __m128 o[hr_BLOCK_SIZE];
+        SIMD_M128 o[hr_BLOCK_SIZE];
         // fill the buffer with interleaved stereo samples
         for (int k = 0; k < nsamples; k += 8)
         {
             //[o3,o2,o1,o0] = [L0,L0,R0,R0]
-            o[k] = _mm_shuffle_ps(L_in[k >> 3], R_in[k >> 3], _MM_SHUFFLE(0, 0, 0, 0));
-            o[k + 1] = _mm_setzero_ps();
-            o[k + 2] = _mm_shuffle_ps(L_in[k >> 3], R_in[k >> 3], _MM_SHUFFLE(1, 1, 1, 1));
-            o[k + 3] = _mm_setzero_ps();
-            o[k + 4] = _mm_shuffle_ps(L_in[k >> 3], R_in[k >> 3], _MM_SHUFFLE(2, 2, 2, 2));
-            o[k + 5] = _mm_setzero_ps();
-            o[k + 6] = _mm_shuffle_ps(L_in[k >> 3], R_in[k >> 3], _MM_SHUFFLE(3, 3, 3, 3));
-            o[k + 7] = _mm_setzero_ps();
+            o[k] = SIMD_MM(shuffle_ps)(L_in[k >> 3], R_in[k >> 3], SIMD_MM_SHUFFLE(0, 0, 0, 0));
+            o[k + 1] = SIMD_MM(setzero_ps)();
+            o[k + 2] = SIMD_MM(shuffle_ps)(L_in[k >> 3], R_in[k >> 3], SIMD_MM_SHUFFLE(1, 1, 1, 1));
+            o[k + 3] = SIMD_MM(setzero_ps)();
+            o[k + 4] = SIMD_MM(shuffle_ps)(L_in[k >> 3], R_in[k >> 3], SIMD_MM_SHUFFLE(2, 2, 2, 2));
+            o[k + 5] = SIMD_MM(setzero_ps)();
+            o[k + 6] = SIMD_MM(shuffle_ps)(L_in[k >> 3], R_in[k >> 3], SIMD_MM_SHUFFLE(3, 3, 3, 3));
+            o[k + 7] = SIMD_MM(setzero_ps)();
         }
 
         // process filters
-        for (int j = 0; j < M; j++)
+        for (auto j = 0U; j < M; j++)
         {
-            __m128 tx0 = vx0[j];
-            __m128 tx1 = vx1[j];
-            __m128 tx2 = vx2[j];
-            __m128 ty0 = vy0[j];
-            __m128 ty1 = vy1[j];
-            __m128 ty2 = vy2[j];
-            __m128 ta = va[j];
+            auto tx0 = vx0[j];
+            auto tx1 = vx1[j];
+            auto tx2 = vx2[j];
+            auto ty0 = vy0[j];
+            auto ty1 = vy1[j];
+            auto ty2 = vy2[j];
+            auto ta = va[j];
 
             for (int k = 0; k < nsamples; k += 2)
             {
@@ -411,7 +428,7 @@ class alignas(16) HalfRateFilter
                 ty2 = ty1;
                 ty1 = ty0;
                 // allpass filter 1
-                ty0 = _mm_add_ps(tx2, _mm_mul_ps(_mm_sub_ps(tx0, ty2), ta));
+                ty0 = SIMD_MM(add_ps)(tx2, SIMD_MM(mul_ps)(SIMD_MM(sub_ps)(tx0, ty2), ta));
                 o[k] = ty0;
 
                 // shuffle inputs
@@ -422,7 +439,7 @@ class alignas(16) HalfRateFilter
                 ty2 = ty1;
                 ty1 = ty0;
                 // allpass filter 1
-                ty0 = _mm_add_ps(tx2, _mm_mul_ps(_mm_sub_ps(tx0, ty2), ta));
+                ty0 = SIMD_MM(add_ps)(tx2, SIMD_MM(mul_ps)(SIMD_MM(sub_ps)(tx0, ty2), ta));
                 o[k + 1] = ty0;
             }
             vx0[j] = tx0;
@@ -433,33 +450,35 @@ class alignas(16) HalfRateFilter
             vy2[j] = ty2;
         }
 
-        /*__m128 aR = _mm_setzero_ps();
-        __m128 bR = _mm_setzero_ps();
-        __m128 cR = _mm_setzero_ps();
-        __m128 dR = _mm_setzero_ps();*/
+        /*auto aR = SIMD_MM(setzero_ps)();
+        auto bR = SIMD_MM(setzero_ps)();
+        auto cR = SIMD_MM(setzero_ps)();
+        auto dR = SIMD_MM(setzero_ps)();*/
 
         float *fL = (float *)L;
         float *fR = (float *)R;
-        __m128 faR = _mm_setzero_ps();
-        __m128 fbR = _mm_setzero_ps();
+        auto faR = SIMD_MM(setzero_ps)();
+        auto fbR = SIMD_MM(setzero_ps)();
 
         for (int k = 0; k < nsamples; k++)
         {
             //	const double output=(filter_a.process(input)+oldout)*0.5;
             //	oldout=filter_b.process(input);
 
-            __m128 vL = _mm_add_ss(o[k], oldout);
-            vL = _mm_mul_ss(vL, half);
-            _mm_store_ss(&fL[k], vL);
+            auto vL = SIMD_MM(add_ss)(o[k], oldout);
+            if (factorOfTwo)
+                vL = SIMD_MM(mul_ss)(vL, half);
+            SIMD_MM(store_ss)(&fL[k], vL);
 
-            faR = _mm_movehl_ps(faR, o[k]);
-            fbR = _mm_movehl_ps(fbR, oldout);
+            faR = SIMD_MM(movehl_ps)(faR, o[k]);
+            fbR = SIMD_MM(movehl_ps)(fbR, oldout);
 
-            __m128 vR = _mm_add_ss(faR, fbR);
-            vR = _mm_mul_ss(vR, half);
-            _mm_store_ss(&fR[k], vR);
+            auto vR = SIMD_MM(add_ss)(faR, fbR);
+            if (factorOfTwo)
+                vR = SIMD_MM(mul_ss)(vR, half);
+            SIMD_MM(store_ss)(&fR[k], vR);
 
-            oldout = _mm_shuffle_ps(o[k], o[k], _MM_SHUFFLE(3, 3, 1, 1));
+            oldout = SIMD_MM(shuffle_ps)(o[k], o[k], SIMD_MM_SHUFFLE(3, 3, 1, 1));
         }
 
         // If you want to avoid downsampling, do this
@@ -478,11 +497,152 @@ class alignas(16) HalfRateFilter
         }		*/
     }
 
+    /**
+     * The original surge half rate filter when upsampling cut amplitude by 2.
+     * Dont know why. But its annoying. So provide that to not break clients and
+     * provide one which doesnt (the _fullscale) in case you dont want that
+     */
+    void process_block_U2(float *floatL_in, float *floatR_in, float *floatL, float *floatR,
+                          int nsamples)
+    {
+        return process_block_U2_impl<true>(floatL_in, floatR_in, floatL, floatR, nsamples);
+    }
+
+    void process_block_U2_fullscale(float *floatL_in, float *floatR_in, float *floatL,
+                                    float *floatR, int nsamples)
+    {
+        return process_block_U2_impl<false>(floatL_in, floatR_in, floatL, floatR, nsamples);
+    }
+
+    void process_sample_U2(float L, float R, float Lout[2], float Rout[2])
+    {
+        // o0 is L L R R
+        auto o0 = SIMD_MM(set_ps)(R, R, L, L); // I so hate that this is backwards
+        auto o1 = SIMD_MM(setzero_ps)();
+
+        // process filters
+        for (auto j = 0U; j < M; j++)
+        {
+            auto tx0 = vx0[j];
+            auto tx1 = vx1[j];
+            auto tx2 = vx2[j];
+            auto ty0 = vy0[j];
+            auto ty1 = vy1[j];
+            auto ty2 = vy2[j];
+            auto ta = va[j];
+
+            // shuffle inputs
+            tx2 = tx1;
+            tx1 = tx0;
+            tx0 = o0;
+            // shuffle outputs
+            ty2 = ty1;
+            ty1 = ty0;
+            // allpass filter 1
+            ty0 = SIMD_MM(add_ps)(tx2, SIMD_MM(mul_ps)(SIMD_MM(sub_ps)(tx0, ty2), ta));
+            o0 = ty0;
+
+            // shuffle inputs
+            tx2 = tx1;
+            tx1 = tx0;
+            tx0 = o1;
+            // shuffle outputs
+            ty2 = ty1;
+            ty1 = ty0;
+            // allpass filter 1
+            ty0 = SIMD_MM(add_ps)(tx2, SIMD_MM(mul_ps)(SIMD_MM(sub_ps)(tx0, ty2), ta));
+            o1 = ty0;
+
+            vx0[j] = tx0;
+            vx1[j] = tx1;
+            vx2[j] = tx2;
+            vy0[j] = ty0;
+            vy1[j] = ty1;
+            vy2[j] = ty2;
+        }
+
+        float *fL = (float *)Lout;
+        float *fR = (float *)Rout;
+        auto faR = SIMD_MM(setzero_ps)();
+        auto fbR = SIMD_MM(setzero_ps)();
+
+        SIMD_M128 o[2]{o0, o1};
+        for (int k = 0; k < 2; ++k)
+        {
+            //	const double output=(filter_a.process(input)+oldout)*0.5;
+            //	oldout=filter_b.process(input);
+
+            auto vL = SIMD_MM(add_ss)(o[k], oldout);
+            SIMD_MM(store_ss)(&fL[k], vL);
+
+            faR = SIMD_MM(movehl_ps)(faR, o[k]);
+            fbR = SIMD_MM(movehl_ps)(fbR, oldout);
+
+            auto vR = SIMD_MM(add_ss)(faR, fbR);
+            SIMD_MM(store_ss)(&fR[k], vR);
+
+            oldout = SIMD_MM(shuffle_ps)(o[k], o[k], SIMD_MM_SHUFFLE(3, 3, 1, 1));
+        }
+    }
+
+    void process_sample_D2(float L[2], float R[2], float &outL,
+                           float &outR) // process in-place. the new block will be half the size
+    {
+        SIMD_M128 oS[2];
+        oS[0] = SIMD_MM(set_ps)(R[0], R[0], L[0], L[0]);
+        oS[1] = SIMD_MM(set_ps)(R[1], R[1], L[1], L[1]);
+
+        for (auto j = 0U; j < M; j++)
+        {
+            auto tx0 = vx0[j];
+            auto tx1 = vx1[j];
+            auto tx2 = vx2[j];
+            auto ty0 = vy0[j];
+            auto ty1 = vy1[j];
+            auto ty2 = vy2[j];
+            auto ta = va[j];
+
+            // shuffle inputs
+            tx2 = tx1;
+            tx1 = tx0;
+            tx0 = oS[0];
+            // shuffle outputs
+            ty2 = ty1;
+            ty1 = ty0;
+            // allpass filter 1
+            ty0 = SIMD_MM(add_ps)(tx2, SIMD_MM(mul_ps)(SIMD_MM(sub_ps)(tx0, ty2), ta));
+            oS[0] = ty0;
+
+            // shuffle inputs
+            tx2 = tx1;
+            tx1 = tx0;
+            tx0 = oS[1];
+            // shuffle outputs
+            ty2 = ty1;
+            ty1 = ty0;
+            // allpass filter 1
+            ty0 = SIMD_MM(add_ps)(tx2, SIMD_MM(mul_ps)(SIMD_MM(sub_ps)(tx0, ty2), ta));
+            oS[1] = ty0;
+
+            vx0[j] = tx0;
+            vx1[j] = tx1;
+            vx2[j] = tx2;
+            vy0[j] = ty0;
+            vy1[j] = ty1;
+            vy2[j] = ty2;
+        }
+
+        float res alignas(16)[4];
+        SIMD_MM(store_ps)(res, oS[1]);
+        outL = res[0];
+        outR = res[2];
+    }
+
     void load_coefficients()
     {
-        for (int i = 0; i < M; i++)
+        for (auto i = 0U; i < M; i++)
         {
-            va[i] = _mm_setzero_ps();
+            va[i] = SIMD_MM(setzero_ps)();
         }
 
         int order = M << 1;
@@ -615,30 +775,29 @@ class alignas(16) HalfRateFilter
     }
     void set_coefficients(float *cA, float *cB)
     {
-        for (int i = 0; i < M; i++)
+        for (auto i = 0U; i < M; i++)
         {
-            // va[i] = _mm_set_ps(cA[i],cB[i],cA[i],cB[i]);
-            va[i] = _mm_set_ps(cB[i], cA[i], cB[i], cA[i]);
+            // va[i] = SIMD_MM(set_ps)(cA[i],cB[i],cA[i],cB[i]);
+            va[i] = SIMD_MM(set_ps)(cB[i], cA[i], cB[i], cA[i]);
         }
     }
     void reset()
     {
-        for (int i = 0; i < M; i++)
+        for (auto i = 0U; i < M; i++)
         {
-            vx0[i] = _mm_setzero_ps();
-            vx1[i] = _mm_setzero_ps();
-            vx2[i] = _mm_setzero_ps();
-            vy0[i] = _mm_setzero_ps();
-            vy1[i] = _mm_setzero_ps();
-            vy2[i] = _mm_setzero_ps();
+            vx0[i] = SIMD_MM(setzero_ps)();
+            vx1[i] = SIMD_MM(setzero_ps)();
+            vx2[i] = SIMD_MM(setzero_ps)();
+            vy0[i] = SIMD_MM(setzero_ps)();
+            vy1[i] = SIMD_MM(setzero_ps)();
+            vy2[i] = SIMD_MM(setzero_ps)();
         }
-        oldout = _mm_setzero_ps();
+        oldout = SIMD_MM(setzero_ps)();
     }
 
   private:
-    int M;
+    uint32_t M;
     bool steep;
-    float oldoutL, oldoutR;
     // unsigned int BLOCK_SIZE;
 };
 

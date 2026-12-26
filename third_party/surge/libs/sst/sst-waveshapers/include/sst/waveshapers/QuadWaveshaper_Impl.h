@@ -1,5 +1,18 @@
-#ifndef SST_WAVESHAPERS_QUADWAVESHAPER_IMPL_H
-#define SST_WAVESHAPERS_QUADWAVESHAPER_IMPL_H
+/*
+ * sst-waveshaper - an open source library of waveshaper algorithms
+ * by the Surge Synth Team
+ *
+ * Copyright 2018-2025, various authors, as described in the GitHub
+ * transaction log.
+ *
+ * sst-jucegui is released under the GNU General Public License 3 or later
+ * as found in LICENSE.md in this repository.
+ *
+ * All source in sst-waveshapers available at
+ * https://github.com/surge-synthesizer/sst-waveshapers
+ */
+#ifndef WS_INCLUDE_SST_WAVESHAPERS_QUADWAVESHAPER_IMPL_H
+#define WS_INCLUDE_SST_WAVESHAPERS_QUADWAVESHAPER_IMPL_H
 
 #include "QuadWaveshaper.h"
 #include "WaveshaperConfiguration.h"
@@ -32,7 +45,7 @@ inline QuadWaveshaperPtr GetQuadWaveshaper(WaveshaperType type)
 
     // effects
     case WaveshaperType::wst_sine:
-        return SINUS_SSE2;
+        return SINUS_SSE2<false>;
     case WaveshaperType::wst_digital:
         return DIGI_SSE2;
 
@@ -79,6 +92,12 @@ inline QuadWaveshaperPtr GetQuadWaveshaper(WaveshaperType type)
         return WAVEFOLDER<dualFoldADAA>;
     case WaveshaperType::wst_westfold:
         return WAVEFOLDER<westCoastFoldADAA>;
+#ifndef SURGE_XT_1X_WST
+    case WaveshaperType::wst_linearfold:
+        return LINFOLD_SSE2;
+    case WaveshaperType::wst_sinefold:
+        return SINUS_SSE2<true>;
+#endif
 
     // fuzzes
     case WaveshaperType::wst_fuzz:

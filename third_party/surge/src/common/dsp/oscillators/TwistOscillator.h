@@ -20,23 +20,23 @@
  * https://github.com/surge-synthesizer/surge
  */
 
+#ifndef SURGE_SRC_COMMON_DSP_OSCILLATORS_TWISTOSCILLATOR_H
+#define SURGE_SRC_COMMON_DSP_OSCILLATORS_TWISTOSCILLATOR_H
+
 /*
  * What's our samplerate strategy
  */
 #include "globals.h"
-#define SAMPLERATE_SRC 0
-#define SAMPLERATE_LANCZOS 1
 
 #include "OscillatorBase.h"
 #include <memory>
+#include <optional>
 #include "basic_dsp.h"
 #include "DSPUtils.h"
 #include "OscillatorCommonFunctions.h"
 
-#if SAMPLERATE_LANCZOS
 // #include "LanczosResampler.h"
 #include "sst/basic-blocks/dsp/LanczosResampler.h"
-#endif
 
 namespace plaits
 {
@@ -44,13 +44,6 @@ class Voice;
 class Patch;
 class Modulations;
 } // namespace plaits
-
-namespace stmlib
-{
-class BufferAllocator;
-}
-
-struct SRC_STATE_tag;
 
 class TwistOscillator : public Oscillator
 {
@@ -76,6 +69,7 @@ class TwistOscillator : public Oscillator
                                 int throwawayBlocks = -1);
 
     virtual void init(float pitch, bool is_display = false, bool nonzero_drift = true) override;
+    virtual void retrigger(float pitch, bool nonzero_drift, bool resetPhase) override;
     virtual void init_ctrltypes(int scene, int oscnum) override { init_ctrltypes(); };
     virtual void init_ctrltypes() override;
     virtual void init_default_values() override;
@@ -88,22 +82,35 @@ class TwistOscillator : public Oscillator
         return clamp01((localcopy[oscdata->p[ps].param_id_in_scene].f + 1) * 0.5f);
     }
 
-    std::unique_ptr<plaits::Voice> voice;
-    std::unique_ptr<plaits::Patch> patch;
-    std::unique_ptr<plaits::Modulations> mod;
-    std::unique_ptr<stmlib::BufferAllocator> alloc;
-    char *shared_buffer{nullptr};
+    using resamp_t = sst::basic_blocks::dsp::LanczosResampler<BLOCK_SIZE>;
+
+    /*
+     * The plaits voice, its scratch memory and the resamplers are far too big for the
+     * oscillator buffer in each voice. A playing oscillator borrows them from the storage
+     * memory pool in init and hands them back when it is destroyed, so starting and ending
+     * a note doesn't allocate. A display oscillator runs on the UI thread and owns its own.
+     */
+    struct State
+    {
+        State();
+        ~State();
+
+        std::unique_ptr<plaits::Voice> voice;
+        std::unique_ptr<plaits::Patch> patch;
+        std::unique_ptr<plaits::Modulations> mod;
+        char sharedBuffer alignas(16)[16384];
+        std::optional<resamp_t> lancRes, fmDownSampler;
+    };
+
+    State *state{nullptr};
+    bool ownState{false};
 
     // Keep this here for now even if using lanczos since I'm using SRC for FM still
-    SRC_STATE_tag *srcstate, *fmdownsamplestate;
     float fmlagbuffer[BLOCK_SIZE_OS << 1];
     int fmwp, fmrp;
 
     bool useCorrectLPGBlockSize{false}; // See #6760
-
-#if SAMPLERATE_LANCZOS
-    std::unique_ptr<sst::basic_blocks::dsp::LanczosResampler<BLOCK_SIZE>> lancRes;
-#endif
+    bool keepPhaseOnInit{false};
 
     float carryover[BLOCK_SIZE_OS][2];
     int carrover_size = 0;
@@ -113,3 +120,5 @@ class TwistOscillator : public Oscillator
     Surge::Oscillator::DriftLFO driftLFO;
     Surge::Oscillator::CharacterFilter<float> charFilt;
 };
+
+#endif // SURGE_SRC_COMMON_DSP_OSCILLATORS_TWISTOSCILLATOR_H

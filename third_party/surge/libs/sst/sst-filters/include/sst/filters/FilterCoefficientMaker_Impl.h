@@ -1,5 +1,21 @@
-#ifndef SST_FILTERS_FILTERCOEFFICIENTMAKER_IMPL_H
-#define SST_FILTERS_FILTERCOEFFICIENTMAKER_IMPL_H
+/*
+ * sst-filters - A header-only collection of SIMD filter
+ * implementations by the Surge Synth Team
+ *
+ * Copyright 2019-2025, various authors, as described in the GitHub
+ * transaction log.
+ *
+ * sst-filters is released under the Gnu General Public Licens
+ * version 3 or later. Some of the filters in this package
+ * originated in the version of Surge open sourced in 2018.
+ *
+ * All source in sst-filters available at
+ * https://github.com/surge-synthesizer/sst-filters
+ */
+#ifndef INCLUDE_SST_FILTERS_FILTERCOEFFICIENTMAKER_IMPL_H
+#define INCLUDE_SST_FILTERS_FILTERCOEFFICIENTMAKER_IMPL_H
+
+#include <type_traits>
 
 #include "FilterCoefficientMaker.h"
 #include "sst/utilities/SincTable.h"
@@ -12,6 +28,100 @@ namespace sst::filters
 template <typename T> inline T db_to_linear(T in) { return pow((T)10, (T)0.05 * in); }
 
 constexpr float smooth = 0.2f;
+
+// A bit of code dealing with provider being null; and if it is null then provider
+// having to have static methods
+
+namespace details
+{
+#define HAS_MEMBER(x)                                                                              \
+    template <class T, class = void> struct has_member_##x : public std::false_type                \
+    {                                                                                              \
+    };                                                                                             \
+    template <class T>                                                                             \
+    struct has_member_##x<T, std::void_t<decltype(T::x)>> : public std::true_type                  \
+    {                                                                                              \
+    };
+
+// &T::f is a plain function pointer only when f is static
+template <class P>
+using if_static_fn_ptr = std::enable_if_t<std::is_function_v<std::remove_pointer_t<P>>>;
+
+// msvc 19.52 accepts decltype(T::f) for a non-static f, so test the pointer type instead
+#define HAS_STATIC_FN(x)                                                                           \
+    template <class T, class = void> struct has_static_fn_##x : public std::false_type             \
+    {                                                                                              \
+    };                                                                                             \
+    template <class T>                                                                             \
+    struct has_static_fn_##x<T, if_static_fn_ptr<decltype(&T::x)>> : public std::true_type         \
+    {                                                                                              \
+    };
+
+HAS_STATIC_FN(note_to_pitch)
+HAS_STATIC_FN(note_to_pitch_ignoring_tuning)
+HAS_STATIC_FN(note_to_pitch_inv_ignoring_tuning)
+HAS_STATIC_FN(note_to_omega_ignoring_tuning)
+HAS_MEMBER(tuningApplicationMode);
+HAS_MEMBER(_patch);
+#undef HAS_STATIC_FN
+#undef HAS_MEMBER
+} // namespace details
+template <typename TuningProvider>
+float FilterCoefficientMaker<TuningProvider>::provider_note_to_pitch(TuningProvider *provider,
+                                                                     float note)
+{
+    if constexpr (details::has_static_fn_note_to_pitch<TuningProvider>::value)
+    {
+        return TuningProvider::note_to_pitch(note);
+    }
+    else
+    {
+        assert(provider);
+        return provider->note_to_pitch(note);
+    }
+}
+template <typename TuningProvider>
+float FilterCoefficientMaker<TuningProvider>::provider_note_to_pitch_ignoring_tuning(
+    TuningProvider *provider, float note)
+{
+    if constexpr (details::has_static_fn_note_to_pitch_ignoring_tuning<TuningProvider>::value)
+    {
+        return TuningProvider::note_to_pitch_ignoring_tuning(note);
+    }
+    else
+    {
+        assert(provider);
+        return provider->note_to_pitch_ignoring_tuning(note);
+    }
+}
+template <typename TuningProvider>
+float FilterCoefficientMaker<TuningProvider>::provider_note_to_pitch_inv_ignoring_tuning(
+    TuningProvider *provider, float note)
+{
+    if constexpr (details::has_static_fn_note_to_pitch_inv_ignoring_tuning<TuningProvider>::value)
+    {
+        return TuningProvider::note_to_pitch_inv_ignoring_tuning(note);
+    }
+    else
+    {
+        assert(provider);
+        return provider->note_to_pitch_inv_ignoring_tuning(note);
+    }
+}
+template <typename TuningProvider>
+void FilterCoefficientMaker<TuningProvider>::provider_note_to_omega_ignoring_tuning(
+    TuningProvider *provider, float x, float &sinu, float &cosi, float sampleRate)
+{
+    if constexpr (details::has_static_fn_note_to_omega_ignoring_tuning<TuningProvider>::value)
+    {
+        TuningProvider::note_to_omega_ignoring_tuning(x, sinu, cosi, sampleRate);
+    }
+    else
+    {
+        assert(provider);
+        provider->note_to_omega_ignoring_tuning(x, sinu, cosi, sampleRate);
+    }
+}
 
 template <typename TuningProvider> FilterCoefficientMaker<TuningProvider>::FilterCoefficientMaker()
 {
@@ -31,9 +141,9 @@ void FilterCoefficientMaker<TuningProvider>::setSampleRateAndBlockSize(float new
 
 namespace detail
 {
-inline void set1f(__m128 &m, int i, float f) { *((float *)&m + i) = f; }
+inline void set1f(SIMD_M128 &m, int i, float f) { *((float *)&m + i) = f; }
 
-inline float get1f(__m128 m, int i) { return *((float *)&m + i); }
+inline float get1f(SIMD_M128 m, int i) { return *((float *)&m + i); }
 } // namespace detail
 
 template <typename TuningProvider>
@@ -44,8 +154,8 @@ void FilterCoefficientMaker<TuningProvider>::updateState(StateType &state, int c
     {
         for (int i = 0; i < n_cm_coeffs; ++i)
         {
-            state.C[i] = _mm_set1_ps(C[i]);
-            state.dC[i] = _mm_set1_ps(dC[i]);
+            state.C[i] = SIMD_MM(set1_ps)(C[i]);
+            state.dC[i] = SIMD_MM(set1_ps)(dC[i]);
         }
     }
     else
@@ -73,27 +183,32 @@ template <typename TuningProvider>
 void FilterCoefficientMaker<TuningProvider>::MakeCoeffs(float Freq, float Reso, FilterType Type,
                                                         FilterSubType SubType,
                                                         TuningProvider *providerI,
-                                                        bool tuningAdjusted)
+                                                        bool tuningAdjusted, float extra,
+                                                        float extra2, float extra3)
 {
     provider = providerI;
     if (provider)
     {
-        if (tuningAdjusted && provider->tuningApplicationMode == TuningProvider::RETUNE_ALL)
+        if constexpr (details::has_member_tuningApplicationMode<TuningProvider>::value)
         {
-            /*
-             * Modulations are not remapped and tuning is in effect; remap the note
-             */
-            auto idx = (int)floor(Freq + 69);
-            float frac =
-                (Freq + 69) - (float)idx; // frac is 0 means use idx; frac is 1 means use idx+1
+            if (tuningAdjusted && provider->tuningApplicationMode == TuningProvider::RETUNE_ALL)
+            {
+                /*
+                 * Modulations are not remapped and tuning is in effect; remap the note
+                 */
+                auto idx = (int)floor(Freq + 69);
+                float frac =
+                    (Freq + 69) - (float)idx; // frac is 0 means use idx; frac is 1 means use idx+1
 
-            float b0 = (float)provider->currentTuning.logScaledFrequencyForMidiNote(idx) * 12.0f;
-            float b1 =
-                (float)provider->currentTuning.logScaledFrequencyForMidiNote(idx + 1) * 12.0f;
+                float b0 =
+                    (float)provider->currentTuning.logScaledFrequencyForMidiNote(idx) * 12.0f;
+                float b1 =
+                    (float)provider->currentTuning.logScaledFrequencyForMidiNote(idx + 1) * 12.0f;
 
-            auto q = (1.f - frac) * b0 + frac * b1;
+                auto q = (1.f - frac) * b0 + frac * b1;
 
-            Freq = q - 69;
+                Freq = q - 69;
+            }
         }
     }
 
@@ -115,10 +230,36 @@ void FilterCoefficientMaker<TuningProvider>::MakeCoeffs(float Freq, float Reso, 
         if (SubType == st_Standard)
             Coeff_SVF(Freq, Reso, false);
         else
-            Coeff_BP12(Freq, Reso, SubType);
+        {
+            /*
+             * This used to be missing a break and would fall through
+             * to BP24 which used the BP24 types
+             */
+            if (SubType == st_bp12_LegacyDriven)
+            {
+                Coeff_BP12(Freq, Reso, st_Driven);
+                Coeff_BP24(Freq, Reso, st_Driven);
+            }
+            else if (SubType == st_bp12_LegacyClean)
+            {
+                Coeff_BP12(Freq, Reso, st_Clean);
+                Coeff_BP24(Freq, Reso, st_Clean);
+            }
+            else
+            {
+                Coeff_BP12(Freq, Reso, SubType);
+            }
+        }
+        break;
     case fut_bp24:
         if (SubType == st_Standard)
-            Coeff_SVF(Freq, Reso, false); // WHY FALSE? It was this way before #3006 tho
+        {
+            // this false has been there forever, but in the coeff
+            // its just a small resonance push and the evaluator is the
+            // 24dB so i"m going to leave it as either an eternal typo
+            // or a smart choice in some regime i dont see
+            Coeff_SVF(Freq, Reso, false);
+        }
         else
             Coeff_BP24(Freq, Reso, SubType);
         break;
@@ -145,10 +286,10 @@ void FilterCoefficientMaker<TuningProvider>::MakeCoeffs(float Freq, float Reso, 
         Coeff_LP4L(Freq, Reso, SubType);
         break;
     case fut_comb_pos:
-        Coeff_COMB(Freq, Reso, SubType);
+        Coeff_COMB(Freq, Reso, SubType, extra); // +ve feedback is the next 2 subtypes;
         break;
     case fut_comb_neg:
-        Coeff_COMB(Freq, Reso, SubType + 2); // -ve feedback is the next 2 subtypes
+        Coeff_COMB(Freq, Reso, SubType + 2, extra); // -ve feedback is the next 2 subtypes
         break;
     case fut_SNH:
         Coeff_SNH(Freq, Reso, SubType);
@@ -156,15 +297,22 @@ void FilterCoefficientMaker<TuningProvider>::MakeCoeffs(float Freq, float Reso, 
     case fut_vintageladder:
         switch (SubType)
         {
-        case 0:
-        case 1:
-            VintageLadder::RK::makeCoefficients(this, Freq, Reso, sampleRate, SubType == 1,
-                                                providerI);
+        case st_vintage_type1:
+        case st_vintage_type1_compensated:
+            VintageLadder::RK::makeCoefficients(this, Freq, Reso, sampleRate,
+                                                SubType == st_vintage_type1_compensated, providerI);
             break;
-        case 2:
-        case 3:
+        case st_vintage_type2:
+        case st_vintage_type2_compensated:
             VintageLadder::Huov::makeCoefficients(this, Freq, Reso, sampleRate, sampleRateInv,
-                                                  SubType == 3, providerI);
+                                                  SubType == st_vintage_type2_compensated,
+                                                  providerI);
+            break;
+        case st_vintage_type3:
+        case st_vintage_type3_compensated:
+            VintageLadder::Huov2010::makeCoefficients(this, Freq, Reso, sampleRate, sampleRateInv,
+                                                      SubType == st_vintage_type3_compensated,
+                                                      providerI);
             break;
         default:
             // SOFTWARE ERROR
@@ -193,16 +341,43 @@ void FilterCoefficientMaker<TuningProvider>::MakeCoeffs(float Freq, float Reso, 
                                      sampleRateInv, providerI);
         break;
     case fut_obxd_4pole:
-        OBXDFilter::makeCoefficients(this, OBXDFilter::FOUR_POLE, Freq, Reso, SubType,
-                                     sampleRateInv, providerI);
+    {
+        auto useM = SubType == st_obxd4pole_morph;
+        auto broken3 = SubType == st_obxd4pole_broken24dB;
+        auto st = useM ? 0 : (broken3 ? 3 : SubType);
+        OBXDFilter::makeCoefficients(this, OBXDFilter::FOUR_POLE, Freq, Reso, st, sampleRateInv,
+                                     providerI, useM, extra);
+    }
+    break;
+    case fut_obxd_xpander:
+        OBXDFilter::makeCoefficients(this, OBXDFilter::XPANDER, Freq, Reso, 0, sampleRateInv,
+                                     providerI, false, extra);
         break;
     case fut_k35_lp:
-        K35Filter::makeCoefficients(this, Freq, Reso, true, fut_k35_saturations[SubType],
-                                    sampleRate, sampleRateInv, providerI);
+        if (SubType == st_k35_continuous)
+        {
+            K35Filter::makeCoefficients(this, Freq, Reso, true,
+                                        extra * fut_k35_saturations[st_k35_extreme], sampleRate,
+                                        sampleRateInv, providerI);
+        }
+        else
+        {
+            K35Filter::makeCoefficients(this, Freq, Reso, true, fut_k35_saturations[SubType],
+                                        sampleRate, sampleRateInv, providerI);
+        }
         break;
     case fut_k35_hp:
-        K35Filter::makeCoefficients(this, Freq, Reso, false, fut_k35_saturations[SubType],
-                                    sampleRate, sampleRateInv, providerI);
+        if (SubType == st_k35_continuous)
+        {
+            K35Filter::makeCoefficients(this, Freq, Reso, false,
+                                        extra * fut_k35_saturations[st_k35_extreme], sampleRate,
+                                        sampleRateInv, providerI);
+        }
+        else
+        {
+            K35Filter::makeCoefficients(this, Freq, Reso, false, fut_k35_saturations[SubType],
+                                        sampleRate, sampleRateInv, providerI);
+        }
         break;
     case fut_diode:
         DiodeLadderFilter::makeCoefficients(this, Freq, Reso, sampleRate, sampleRateInv, providerI);
@@ -223,6 +398,21 @@ void FilterCoefficientMaker<TuningProvider>::MakeCoeffs(float Freq, float Reso, 
         break;
     case fut_tripole:
         TriPoleFilter::makeCoefficients(this, Freq, Reso, Type, sampleRate, providerI);
+        break;
+
+    case fut_cytomic_svf:
+        cytomic_quadform::makeCoefficients(this, Freq, Reso, SubType, sampleRate, sampleRateInv,
+                                           providerI, extra);
+        break;
+
+    case fut_cytomic_cascade_lp:
+    case fut_cytomic_cascade_hp:
+    case fut_cytomic_cascade_bp:
+    case fut_cytomic_cascade_n:
+    case fut_cytomic_cascade_pk:
+    case fut_cytomic_cascade_ap:
+        cytomic_cascade_quadform::makeCoefficients(this, Freq, Reso, SubType, sampleRateInv,
+                                                   providerI);
         break;
 
     case num_filter_types:
@@ -254,27 +444,22 @@ inline double Map2PoleResonance(double reso, double freq, int subtype)
     {
     case st_Medium:
         reso *= max(0.0, 1.0 - max(0.0, (freq - 58) * 0.05));
-        return (0.99 -
-                1.0 * std::clamp((double)(1 - (1 - reso) * (1 - reso)), 0.0, 1.0));
+        return (0.99 - 1.0 * std::clamp((double)(1 - (1 - reso) * (1 - reso)), 0.0, 1.0));
     case st_Driven:
         reso *= max(0.0, 1.0 - max(0.0, (freq - 58) * 0.05));
-        return (1.0 -
-                1.05 * std::clamp((double)(1 - (1 - reso) * (1 - reso)), 0.001, 1.0));
+        return (1.0 - 1.05 * std::clamp((double)(1 - (1 - reso) * (1 - reso)), 0.001, 1.0));
     default:
     case st_Clean:
-        return (2.5 -
-                2.45 * std::clamp((double)(1 - (1 - reso) * (1 - reso)), 0.0, 1.0));
+        return (2.5 - 2.45 * std::clamp((double)(1 - (1 - reso) * (1 - reso)), 0.0, 1.0));
     }
 }
 
 inline double Map2PoleResonance_noboost(double reso, double /*freq*/, int subtype)
 {
     if (subtype == st_Driven)
-        return (1.0 -
-                0.99 * std::clamp((double)(1 - (1 - reso) * (1 - reso)), 0.001, 1.0));
+        return (1.0 - 0.99 * std::clamp((double)(1 - (1 - reso) * (1 - reso)), 0.001, 1.0));
     else
-        return (0.99 -
-                0.98 * std::clamp((double)(1 - (1 - reso) * (1 - reso)), 0.0, 1.0));
+        return (0.99 - 0.98 * std::clamp((double)(1 - (1 - reso) * (1 - reso)), 0.0, 1.0));
 }
 
 inline double Map4PoleResonance(double reso, double freq, int subtype)
@@ -328,8 +513,7 @@ template <typename TuningProvider>
 void FilterCoefficientMaker<TuningProvider>::Coeff_SVF(float Freq, float Reso, bool FourPole)
 {
     using std::min;
-
-    double f = 440.f * provider->note_to_pitch_ignoring_tuning(Freq);
+    double f = 440.f * provider_note_to_pitch_ignoring_tuning(provider, Freq);
     double F1 = 2.0 * sin(M_PI * min(0.11, f * (0.5 * sampleRateInv))); // 2x oversampling
 
     Reso = sqrt(std::clamp(Reso, 0.f, 1.f));
@@ -359,7 +543,7 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_LP12(float freq, float reso, 
     float gain = resoscale(reso, subtype);
 
     freq = boundFreq(freq);
-    provider->note_to_omega_ignoring_tuning(freq, sinu, cosi, sampleRate);
+    provider_note_to_omega_ignoring_tuning(provider, freq, sinu, cosi, sampleRate);
 
     double alpha = sinu * Map2PoleResonance(reso, freq, subtype);
 
@@ -385,7 +569,7 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_LP24(float freq, float reso, 
     float gain = resoscale(reso, subtype);
 
     freq = boundFreq(freq);
-    provider->note_to_omega_ignoring_tuning(freq, sinu, cosi, sampleRate);
+    provider_note_to_omega_ignoring_tuning(provider, freq, sinu, cosi, sampleRate);
 
     double Q2inv = Map4PoleResonance((double)reso, (double)freq, subtype);
     double alpha = sinu * Q2inv;
@@ -412,7 +596,7 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_HP12(float freq, float reso, 
     float gain = resoscale(reso, subtype);
 
     freq = boundFreq(freq);
-    provider->note_to_omega_ignoring_tuning(freq, sinu, cosi, sampleRate);
+    provider_note_to_omega_ignoring_tuning(provider, freq, sinu, cosi, sampleRate);
 
     double Q2inv = Map2PoleResonance(reso, freq, subtype);
     double alpha = sinu * Q2inv;
@@ -439,7 +623,7 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_HP24(float freq, float reso, 
     float gain = resoscale(reso, subtype);
 
     freq = boundFreq(freq);
-    provider->note_to_omega_ignoring_tuning(freq, sinu, cosi, sampleRate);
+    provider_note_to_omega_ignoring_tuning(provider, freq, sinu, cosi, sampleRate);
 
     double Q2inv = Map4PoleResonance((double)reso, (double)freq, subtype);
     double alpha = sinu * Q2inv;
@@ -471,7 +655,7 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_BP12(float freq, float reso, 
     }
 
     freq = boundFreq(freq);
-    provider->note_to_omega_ignoring_tuning(freq, sinu, cosi, sampleRate);
+    provider_note_to_omega_ignoring_tuning(provider, freq, sinu, cosi, sampleRate);
 
     double Q2inv = Map2PoleResonance(reso, freq, subtype);
     double Q = 0.5 / Q2inv;
@@ -509,7 +693,7 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_BP24(float freq, float reso, 
     }
 
     freq = boundFreq(freq);
-    provider->note_to_omega_ignoring_tuning(freq, sinu, cosi, sampleRate);
+    provider_note_to_omega_ignoring_tuning(provider, freq, sinu, cosi, sampleRate);
 
     double Q2inv = Map4PoleResonance(reso, freq, subtype);
     double Q = 0.5 / Q2inv;
@@ -542,17 +726,15 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_Notch(float Freq, float Reso,
     double Q2inv;
 
     Freq = boundFreq(Freq);
-    provider->note_to_omega_ignoring_tuning(Freq, sinu, cosi, sampleRate);
+    provider_note_to_omega_ignoring_tuning(provider, Freq, sinu, cosi, sampleRate);
 
     if (SubType == st_NotchMild)
     {
-        Q2inv =
-            (1.00 - 0.99 * std::clamp((double)(1 - (1 - Reso) * (1 - Reso)), 0.0, 1.0));
+        Q2inv = (1.00 - 0.99 * std::clamp((double)(1 - (1 - Reso) * (1 - Reso)), 0.0, 1.0));
     }
     else
     {
-        Q2inv =
-            (2.5 - 2.49 * std::clamp((double)(1 - (1 - Reso) * (1 - Reso)), 0.0, 1.0));
+        Q2inv = (2.5 - 2.49 * std::clamp((double)(1 - (1 - Reso) * (1 - Reso)), 0.0, 1.0));
     }
 
     double alpha = sinu * Q2inv;
@@ -570,7 +752,7 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_APF(float Freq, float Reso, i
     double Q2inv;
 
     Freq = boundFreq(Freq);
-    provider->note_to_omega_ignoring_tuning(Freq, sinu, cosi, sampleRate);
+    provider_note_to_omega_ignoring_tuning(provider, Freq, sinu, cosi, sampleRate);
 
     Q2inv = (2.5 - 2.49 * std::clamp((double)(1 - (1 - Reso) * (1 - Reso)), 0.0, 1.0));
 
@@ -585,13 +767,13 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_APF(float Freq, float Reso, i
 template <typename TuningProvider>
 void FilterCoefficientMaker<TuningProvider>::Coeff_LP4L(float freq, float reso, int /*subtype*/)
 {
-    double gg = std::clamp(
-        ((double)440 * provider->note_to_pitch_ignoring_tuning(freq) * (double)sampleRateInv), 0.0,
-        0.187); // gg
+    double gg = std::clamp(((double)440 * provider_note_to_pitch_ignoring_tuning(provider, freq) *
+                            (double)sampleRateInv),
+                           0.0,
+                           0.187); // gg
 
     float t_b1 = 1.f - (float)exp(-2 * M_PI * gg);
-    float q = std::min(2.15f * std::clamp(reso, 0.f, 1.f),
-                       0.5f / (t_b1 * t_b1 * t_b1 * t_b1));
+    float q = std::min(2.15f * std::clamp(reso, 0.f, 1.f), 0.5f / (t_b1 * t_b1 * t_b1 * t_b1));
 
     float c[n_cm_coeffs]{};
     memset(c, 0, sizeof(float) * n_cm_coeffs);
@@ -603,24 +785,28 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_LP4L(float freq, float reso, 
 }
 
 template <typename TuningProvider>
-void FilterCoefficientMaker<TuningProvider>::Coeff_COMB(float freq, float reso, int isubtype)
+void FilterCoefficientMaker<TuningProvider>::Coeff_COMB(float freq, float reso, int isubtype,
+                                                        float cmix)
 {
     int subtype = isubtype & QFUSubtypeMasks::UNMASK_SUBTYPE;
     bool extended = isubtype & QFUSubtypeMasks::EXTENDED_COMB;
 
     int comb_length = extended ? utilities::MAX_FB_COMB_EXTENDED : utilities::MAX_FB_COMB;
 
-    float dtime = (1.f / 440.f) * provider->note_to_pitch_inv_ignoring_tuning(freq);
+    float dtime = (1.f / 440.f) * provider_note_to_pitch_inv_ignoring_tuning(provider, freq);
     dtime = dtime * sampleRate;
 
-    // See comment in SurgeStorage and issue #3248
-    if (provider != nullptr && !provider->_patch->correctlyTuneCombFilter)
+    if constexpr (details::has_member__patch<TuningProvider>::value)
     {
-        dtime -= utilities::SincTable::FIRoffset;
+        // See comment in SurgeStorage and issue #3248
+        if (provider != nullptr && !provider->_patch->correctlyTuneCombFilter)
+        {
+            dtime -= utilities::SincTable::FIRoffset;
+        }
     }
 
     dtime = std::clamp(dtime, (float)utilities::SincTable::FIRipol_N,
-                                   (float)comb_length - utilities::SincTable::FIRipol_N);
+                       (float)comb_length - utilities::SincTable::FIRipol_N);
     if (extended)
     {
         // extended use is not from the filter bank so allow greater feedback range
@@ -628,14 +814,34 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_COMB(float freq, float reso, 
     }
     else
     {
-        reso = ((subtype & 2) ? -1.0f : 1.0f) * std::clamp(reso, 0.f, 1.f);
+        if (subtype == st_comb_continuous_pos || subtype == st_comb_continuous_neg)
+        {
+            reso = std::clamp(reso, 0.f, 1.f);
+            reso = (subtype == st_comb_continuous_pos ? 1.f : -1.f) * reso;
+        }
+        else if (subtype == st_comb_continuous_posneg)
+        {
+            reso = (cmix < 0 ? -1 : 1) * std::clamp(reso, 0.f, 1.f);
+        }
+        else
+        {
+            reso = ((subtype & 2) ? -1.0f : 1.0f) * std::clamp(reso, 0.f, 1.f);
+        }
     }
 
     float c[n_cm_coeffs];
     memset(c, 0, sizeof(float) * n_cm_coeffs);
     c[0] = dtime;
     c[1] = reso;
-    c[2] = (subtype & 1) ? 0.0f : 0.5f; // combmix
+    if (subtype == st_comb_continuous_pos || subtype == st_comb_continuous_neg ||
+        subtype == st_comb_continuous_posneg)
+    {
+        c[2] = std::clamp(1.f - std::fabs(cmix), 0.f, 1.f);
+    }
+    else
+    {
+        c[2] = (subtype & 1) ? 0.0f : 0.5f; // combmix
+    }
     c[3] = 1.f - c[2];
     FromDirect(c);
 }
@@ -643,7 +849,8 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_COMB(float freq, float reso, 
 template <typename TuningProvider>
 void FilterCoefficientMaker<TuningProvider>::Coeff_SNH(float freq, float reso, int /*subtype*/)
 {
-    float dtime = (1.f / 440.f) * provider->note_to_pitch_ignoring_tuning(-freq) * sampleRate;
+    float dtime =
+        (1.f / 440.f) * provider_note_to_pitch_ignoring_tuning(provider, -freq) * sampleRate;
     float v1 = 1.0f / dtime;
 
     float c[n_cm_coeffs]{};
@@ -656,6 +863,7 @@ void FilterCoefficientMaker<TuningProvider>::Coeff_SNH(float freq, float reso, i
 template <typename TuningProvider>
 void FilterCoefficientMaker<TuningProvider>::FromDirect(const float (&N)[n_cm_coeffs])
 {
+    memcpy(fromDirectLast, N, sizeof(float) * n_cm_coeffs);
     if (FirstRun)
     {
         memset(dC, 0, sizeof(float) * n_cm_coeffs);

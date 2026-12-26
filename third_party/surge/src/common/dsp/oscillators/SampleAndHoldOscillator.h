@@ -27,6 +27,7 @@
 #include "DSPUtils.h"
 #include <vembertech/lipol.h>
 #include "BiquadFilter.h"
+#include <random>
 
 class SampleAndHoldOscillator : public AbstractBlitOscillator
 {
@@ -60,18 +61,30 @@ class SampleAndHoldOscillator : public AbstractBlitOscillator
     BiquadFilter lp, hp;
     void applyFilter();
 
+    void prepare_block();
     void convolute(int voice, bool FM, bool stereo);
     template <bool FM> void process_blockT(float pitch, float depth, float drift = 0);
     template <bool is_init> void update_lagvals();
     bool first_run;
     float dc, dc_uni[MAX_UNISON], elapsed_time[MAX_UNISON], last_level[MAX_UNISON],
         last_level2[MAX_UNISON], pwidth[MAX_UNISON];
+    // Random start phase (0..1 of the leader cycle) and held level each voice draws in ::init.
+    // They are turned into oscillator state on the first ::process_block, after prepare_block
+    // has worked out the periods and level compensation the voice will run at, and where the
+    // stereo flag needed to seed the shared integrator first arrives.
+    float start_phase[MAX_UNISON], start_level[MAX_UNISON];
+    bool seed_start_phase{false};
     float pitch;
     lag<double> FMdepth, l_pw, l_shape, l_smooth, l_sub, l_sync;
     int id_pw, id_shape, id_smooth, id_sub, id_sync, id_detune;
     int FMdelay;
     float FMmul_inv;
-    std::function<float()> urng; // A uniform -1,1 RNG
+    // Everything convolute() needs that only changes once per block, see prepare_block()
+    float tFollower[MAX_UNISON], tLeader[MAX_UNISON], levelComp[MAX_UNISON];
+    float wfBase, oneMinusWfAbs, rcpOneMinusWfAbs, pwTarget, p24pmi;
+    bool economy{false};
+    std::minstd_rand rng;
+    std::uniform_real_distribution<float> rngDistro{-1.f, 1.f};
 };
 
 #endif // SURGE_SRC_COMMON_DSP_OSCILLATORS_SAMPLEANDHOLDOSCILLATOR_H

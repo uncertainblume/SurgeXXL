@@ -2,10 +2,10 @@
  * sst-plugininfra - an open source library of plugin infrastructure
  * built by Surge Synth Team.
  *
- * Copyright 2018-2024, various authors, as described in the GitHub
+ * Copyright 2018-2025, various authors, as described in the GitHub
  * transaction log.
  *
- * sst-effects is released under the MIT License. It has subordinate
+ * sst-plugininfra is released under the MIT License. It has subordinate
  * libraries with licenses as described in libs/
  *
  * All source in sst-plugininfra available at
@@ -20,6 +20,8 @@
 #include <vector>
 #include <string>
 #include <sstream>
+#include <random>
+#include <iomanip>
 
 namespace sst
 {
@@ -46,7 +48,50 @@ fs::path knownFolderPath(REFKNOWNFOLDERID rfid, const std::string &idealName)
     return path;
 }
 
-fs::path homePath() { return knownFolderPath(FOLDERID_Profile, "Home (Profile)"); }
+fs::path homePath()
+{
+    try
+    {
+        return knownFolderPath(FOLDERID_Profile, "Home (Profile)");
+    }
+    catch (const std::runtime_error &)
+    {
+        auto n = ::GetEnvironmentVariableW(L"USERPROFILE", nullptr, 0);
+        if (n > 1)
+        {
+            std::wstring s(n, L'\0');
+            auto got = ::GetEnvironmentVariableW(L"USERPROFILE", s.data(), n);
+            if (got > 0 && got < n)
+            {
+                s.resize(got);
+                return fs::path{s};
+            }
+        }
+        throw;
+    }
+}
+
+fs::path createTemporaryDirectory(const std::string &prefix)
+{
+    wchar_t buf[MAX_PATH + 1];
+    auto n = ::GetTempPathW(MAX_PATH + 1, buf);
+    if (n == 0 || n > MAX_PATH)
+        throw std::runtime_error{"Can't find the temporary folder"};
+    auto base = fs::path{std::wstring(buf, n)};
+
+    std::random_device rd;
+    for (int attempt = 0; attempt < 100; ++attempt)
+    {
+        std::ostringstream name;
+        name << prefix << "-" << std::hex << std::setw(8) << std::setfill('0') << rd();
+        auto p = base / name.str();
+        if (::CreateDirectoryW(p.c_str(), nullptr))
+            return p;
+        if (::GetLastError() != ERROR_ALREADY_EXISTS)
+            break;
+    }
+    throw std::runtime_error{"Can't create a temporary directory"};
+}
 
 fs::path sharedLibraryBinaryPath()
 {
@@ -70,20 +115,32 @@ fs::path sharedLibraryBinaryPath()
     }
 }
 
-fs::path bestDocumentsFolderPathFor(const std::string &productName)
+fs::path bestDocumentsVendorFolderPathFor(const std::string &vendorName,
+                                          const std::string &productName)
 {
-    return knownFolderPath(FOLDERID_Documents, "Documents") / productName;
+    if (!vendorName.empty())
+        return knownFolderPath(FOLDERID_Documents, "Documents") / vendorName / productName;
+    else
+        return knownFolderPath(FOLDERID_Documents, "Documents") / productName;
 }
 
-fs::path bestLibrarySharedFolderPathFor(const std::string &productName, bool isUser)
+fs::path bestLibrarySharedVendorFolderPathFor(const std::string &vendorName,
+                                              const std::string &productName, bool isUser)
 {
     if (!isUser)
     {
-        return knownFolderPath(FOLDERID_ProgramData, "ProgramData") / productName;
+        if (!vendorName.empty())
+            return knownFolderPath(FOLDERID_ProgramData, "ProgramData") / vendorName / productName;
+        else
+            return knownFolderPath(FOLDERID_ProgramData, "ProgramData") / productName;
     }
     else
     {
-        return knownFolderPath(FOLDERID_LocalAppData, "LocalAppData") / productName;
+        if (!vendorName.empty())
+            return knownFolderPath(FOLDERID_LocalAppData, "LocalAppData") / vendorName /
+                   productName;
+        else
+            return knownFolderPath(FOLDERID_LocalAppData, "LocalAppData") / productName;
     }
 }
 } // namespace paths

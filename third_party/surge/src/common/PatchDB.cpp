@@ -26,6 +26,7 @@
 #include <iterator>
 #include <chrono>
 #include <functional>
+#include <cstring>
 
 #include "sqlite3.h"
 #include "SurgeStorage.h"
@@ -80,7 +81,7 @@ struct LockedException : public Exception
     int rc;
 };
 
-void Exec(sqlite3 *h, const std::string &statement)
+static void Exec(sqlite3 *h, const std::string &statement)
 {
     char *emsg;
     auto rc = sqlite3_exec(h, statement.c_str(), nullptr, nullptr, &emsg);
@@ -343,6 +344,13 @@ CREATE TABLE IF NOT EXISTS Favorites (
         void go(WriterWorker &w) override { w.erasePatch(id); }
     };
 
+    struct EnQDeleteByPath : public EnQAble
+    {
+        std::string path;
+        EnQDeleteByPath(const std::string &p) : path(p) {}
+        void go(WriterWorker &w) override { w.erasePatchByPath(path); }
+    };
+
     struct EnQCategory : public EnQAble
     {
         std::string name;
@@ -384,9 +392,8 @@ CREATE TABLE IF NOT EXISTS Favorites (
         if (ec != SQLITE_OK)
         {
             std::ostringstream oss;
-            oss << "An error occurred opening sqlite file '" << dbname << "'. The error was '"
-                << sqlite3_errmsg(dbh) << "'.";
-            storage->reportError(oss.str(), "Surge Patch Database Error");
+            oss << "An error occurred when opening '" << dbname << "'.\n\n" << sqlite3_errmsg(dbh);
+            storage->reportError(oss.str(), "Database Error");
             if (dbh)
             {
                 // even if opening fails we still need to close the database
@@ -471,7 +478,6 @@ CREATE TABLE IF NOT EXISTS Favorites (
             // storage->reportError(e.what(), "SQLLite3 Startup Error");
         }
 
-        char *emsg;
         if (rebuild)
         {
 #if TRACE_DB
@@ -489,7 +495,7 @@ CREATE TABLE IF NOT EXISTS Favorites (
             }
             catch (const SQL::Exception &e)
             {
-                storage->reportError(e.what(), "PatchDB Setup Error");
+                storage->reportError(e.what(), "Database Setup Error");
             }
         }
 
@@ -653,7 +659,7 @@ CREATE TABLE IF NOT EXISTS Favorites (
         int lock_retries{0};
         while (keepRunning)
         {
-            std::vector<EnQAble *> doThis;
+            std::vector<std::unique_ptr<EnQAble>> doThis;
             {
                 std::unique_lock<std::mutex> lk(qLock);
 
@@ -669,9 +675,13 @@ CREATE TABLE IF NOT EXISTS Favorites (
                 if (keepRunning)
                 {
                     auto b = pathQ.begin();
-                    auto e = (pathQ.size() < transChunkSize) ? pathQ.end()
-                                                             : pathQ.begin() + transChunkSize;
-                    std::copy(b, e, std::back_inserter(doThis));
+                    const auto &e = (pathQ.size() < transChunkSize)
+                                        ? pathQ.end()
+                                        : pathQ.begin() + transChunkSize;
+                    for (auto it = b; it != e; ++it)
+                    {
+                        doThis.emplace_back(*it);
+                    }
                     pathQ.erase(b, e);
                 }
             }
@@ -688,10 +698,10 @@ CREATE TABLE IF NOT EXISTS Favorites (
                     {
                         SQL::TxnGuard tg(dbh);
 
-                        for (auto *p : doThis)
+                        for (auto &p : doThis)
                         {
                             p->go(*this);
-                            delete p;
+                            p.reset();
                         }
 
                         tg.end();
@@ -705,7 +715,7 @@ CREATE TABLE IF NOT EXISTS Favorites (
                                "writing up to 10 more times. "
                                "Please dismiss this error in the meantime!\n\n Attempt: "
                             << lock_retries;
-                        storage->reportError(oss.str(), "Patch Database Locked");
+                        storage->reportError(oss.str(), "Database Locked");
                         // OK so in this case, we reload doThis onto the front of the queue and
                         // sleep
                         lock_retries++;
@@ -713,10 +723,17 @@ CREATE TABLE IF NOT EXISTS Favorites (
                         {
                             {
                                 std::unique_lock<std::mutex> lk(qLock);
-                                std::reverse(doThis.begin(), doThis.end());
-                                for (auto p : doThis)
+                                /*
+                                 * Only the TxnGuard constructor throws this, so nothing in the
+                                 * chunk has run yet. Skip any consumed item anyway, so that this
+                                 * stays correct if that ever stops being true.
+                                 */
+                                for (auto it = doThis.rbegin(); it != doThis.rend(); ++it)
                                 {
-                                    pathQ.push_front(p);
+                                    if (*it)
+                                    {
+                                        pathQ.push_front(it->release());
+                                    }
                                 }
                             }
                             std::this_thread::sleep_for(std::chrono::seconds(lock_retries * 3));
@@ -725,12 +742,30 @@ CREATE TABLE IF NOT EXISTS Favorites (
                         {
                             storage->reportError(
                                 "Database is locked and unwritable after multiple attempts!",
-                                "Patch Database Locked");
+                                "Database Locked");
                         }
                     }
                     catch (SQL::Exception &e)
                     {
-                        storage->reportError(e.what(), "Patch DB");
+                        storage->reportError(e.what(), "Database Error");
+                    }
+                    catch (const std::exception &e)
+                    {
+                        /*
+                         * Historically only SQL exceptions were caught here, so anything else
+                         * thrown by a work item escaped this function and the thread lambda
+                         * entirely, which terminates the process. A file vanishing under a
+                         * filesystem call is the obvious way to provoke that (#6973), but
+                         * whatever the cause, losing the whole application over one bad patch
+                         * file is never the right answer.
+                         */
+                        storage->reportError(e.what(), "Patch Database Error");
+                    }
+                    catch (...)
+                    {
+                        storage->reportError(
+                            "An unknown error occurred while updating the patch database.",
+                            "Patch Database Error");
                     }
                 }
             }
@@ -739,35 +774,152 @@ CREATE TABLE IF NOT EXISTS Favorites (
 
     void parseFXPIntoDB(const EnQPatch &p)
     {
-        sqlite3_stmt *insertStmt = nullptr, *insfeatureStmt = nullptr, *dropIdStmt = nullptr;
+        /*
+         * This runs on the patch database worker thread and the file we are pointed at can
+         * vanish underneath us at any moment (#6973): a rename, a file sync client, or a
+         * second Surge instance can remove it between any two statements here.
+         *
+         * So do all of the file IO first, into local state, and only touch the database once
+         * a complete and valid patch is in hand. A file which disappears mid-parse then
+         * leaves the database exactly as it was, instead of having its existing rows dropped
+         * and replaced by a stub row with no features and no search string.
+         *
+         * For the same reason use the non-throwing filesystem overloads, and don't bother
+         * with an fs::exists() pre-check: it cannot close the race, it only widens the window
+         * between the check and the use.
+         */
+        std::error_code ec;
+        auto qtime = fs::last_write_time(p.path, ec);
 
-        if (!fs::exists(p.path))
+        if (ec)
         {
 #if TRACE_DB
-            std::cout << "    - Warning: Non existent " << path_to_string(p.path) << std::endl;
+            std::cout << "    - Warning: Unstattable " << path_to_string(p.path) << std::endl;
 #endif
             return;
         }
-        // Check with
-        auto qtime = fs::last_write_time(p.path);
+
         int64_t qtimeInt =
             std::chrono::duration_cast<std::chrono::seconds>(qtime.time_since_epoch()).count();
 
-        bool patchLoaded = false;
+        std::ifstream stream(p.path, std::ios::in | std::ios::binary);
+
+        if (!stream.is_open())
+        {
+#if TRACE_DB
+            std::cout << "    - Warning: Unopenable " << path_to_string(p.path) << std::endl;
+#endif
+            return;
+        }
+
+        std::vector<char> fxChunk;
+        fxChunk.resize(sizeof(sst::io::fxChunkSetCustom));
+        stream.read(fxChunk.data(), fxChunk.size());
+
+        if (!stream)
+        {
+            return;
+        }
+
+        auto *fxp = (sst::io::fxChunkSetCustom *)(fxChunk.data());
+
+        if ((mech::endian_read_int32BE(fxp->chunkMagic) != 'CcnK') ||
+            (mech::endian_read_int32BE(fxp->fxMagic) != 'FPCh') ||
+            (mech::endian_read_int32BE(fxp->fxID) != 'cjs3'))
+        {
+            return;
+        }
+
+        std::vector<char> patchHeaderChunk;
+        patchHeaderChunk.resize(sizeof(sst::io::patch_header));
+        stream.read(patchHeaderChunk.data(), patchHeaderChunk.size());
+
+        if (!stream)
+        {
+            return;
+        }
+
+        auto *ph = (sst::io::patch_header *)(patchHeaderChunk.data());
+        auto xmlSz = mech::endian_read_int32LE(ph->xmlsize);
+
+        if (memcmp(ph->tag, "sub3", 4) != 0 || xmlSz < 0 || xmlSz > 1024 * 1024 * 1024)
+        {
+            std::cerr << "Skipping invalid patch : [" << p.path.u8string() << "]" << std::endl;
+            return;
+        }
+
+        std::string xmlData;
+        xmlData.resize(xmlSz);
+        stream.read(xmlData.data(), xmlData.size());
+
+        if (!stream)
+        {
+            return;
+        }
+
+        auto features = extractFeaturesFromXML(xmlData.data());
+
+        /*
+         * The patch has been read in full and is valid, so assemble the search string. The
+         * tags contribute to it, which is why this waits until the features are extracted.
+         */
+        std::ostringstream searchName;
+        searchName << p.name << " ";
+
+        if (storage)
+        {
+            auto pTmp = p.path.parent_path();
+            std::vector<fs::path> parentFiles;
+            int maxItForSafety{0};
+            while ((pTmp != storage->userPatchesPath) &&
+                   (pTmp != storage->datapath / "patches_factory") &&
+                   (pTmp != storage->datapath / "patches_3rdparty") && !pTmp.empty() &&
+                   (pTmp != pTmp.root_directory()) && maxItForSafety < 10)
+            {
+                parentFiles.push_back(pTmp.filename());
+                pTmp = pTmp.parent_path();
+                maxItForSafety++;
+            }
+
+            if (pTmp == storage->datapath / "patches_3rdparty")
+            {
+                parentFiles.erase(parentFiles.end() - 1);
+            }
+
+            for (const auto &pf : parentFiles)
+            {
+                searchName << pf.u8string() << " ";
+            }
+        }
+
+        for (const auto &f : features)
+        {
+            if (std::get<0>(f) == "TAG")
+            {
+                searchName << " " << std::get<3>(f);
+            }
+        }
+
+        const auto sns = searchName.str();
+        const auto path = p.path.u8string();
+
+        /*
+         * From here on it is database work only, and no further failure can leave a patch
+         * half described. Since the search string is known up front the row goes in complete,
+         * which also retires the separate UPDATE that used to finish the job afterwards.
+         */
         std::vector<int> dropIds;
+
         try
         {
             auto exists = SQL::Statement(
                 dbh, "SELECT id, last_write_time from Patches WHERE Patches.Path LIKE ?1");
-            const auto path(p.path.u8string());
             exists.bind(1, path);
 
             // Drop all the ones with this path independent of time if I'm adding
             while (exists.step())
             {
-                auto id = exists.col_int(0);
-                auto t = exists.col_int64(1);
-                dropIds.push_back(id);
+                dropIds.push_back(exists.col_int(0));
             }
 
             exists.finalize();
@@ -803,25 +955,27 @@ CREATE TABLE IF NOT EXISTS Favorites (
         }
         catch (const SQL::Exception &e)
         {
-            storage->reportError(e.what(), "PatchDB - Load Check");
+            if (storage)
+            {
+                storage->reportError(e.what(), "Database Load Check");
+            }
             return;
         }
 
-        if (patchLoaded)
-            return;
-
         int64_t patchid = -1;
+
         try
         {
             auto ins = SQL::Statement(dbh, "INSERT INTO PATCHES ( \"path\", \"name\", "
-                                           "\"category\", \"category_type\", \"last_write_time\" ) "
-                                           "VALUES ( ?1, ?2, ?3, ?4, ?5 )");
-            const auto path(p.path.u8string());
+                                           "\"category\", \"category_type\", \"last_write_time\", "
+                                           "\"search_over\" ) "
+                                           "VALUES ( ?1, ?2, ?3, ?4, ?5, ?6 )");
             ins.bind(1, path);
             ins.bind(2, p.name);
             ins.bind(3, p.catname);
             ins.bind(4, (int)p.type);
             ins.bindi64(5, qtimeInt);
+            ins.bind(6, sns);
 
             ins.step();
 
@@ -832,88 +986,22 @@ CREATE TABLE IF NOT EXISTS Favorites (
         }
         catch (const SQL::Exception &e)
         {
-            storage->reportError(e.what(), "PatchDB - Insert Patch");
-            return;
-        }
-
-        std::ostringstream searchName;
-        searchName << p.name << " ";
-
-        if (storage)
-        {
-            auto pTmp = p.path.parent_path();
-            std::vector<fs::path> parentFiles;
-            int maxItForSafety{0};
-            while ((pTmp != storage->userPatchesPath) &&
-                   (pTmp != storage->datapath / "patches_factory") &&
-                   (pTmp != storage->datapath / "patches_3rdparty") && !pTmp.empty() &&
-                   (pTmp != pTmp.root_directory()) && maxItForSafety < 10)
+            if (storage)
             {
-                parentFiles.push_back(pTmp.filename());
-                pTmp = pTmp.parent_path();
-                maxItForSafety++;
+                storage->reportError(e.what(), "Database Insert Patch");
             }
-
-            if (pTmp == storage->datapath / "patches_3rdparty")
-            {
-                parentFiles.erase(parentFiles.end() - 1);
-            }
-
-            for (auto pf : parentFiles)
-            {
-                searchName << pf.u8string() << " ";
-            }
-        }
-
-        std::ifstream stream(p.path, std::ios::in | std::ios::binary);
-
-        std::vector<char> fxChunk;
-        fxChunk.resize(sizeof(sst::io::fxChunkSetCustom));
-        stream.read(fxChunk.data(), fxChunk.size());
-        if (!stream)
-        {
             return;
         }
 
-        auto *fxp = (sst::io::fxChunkSetCustom *)(fxChunk.data());
-        if ((mech::endian_read_int32BE(fxp->chunkMagic) != 'CcnK') ||
-            (mech::endian_read_int32BE(fxp->fxMagic) != 'FPCh') ||
-            (mech::endian_read_int32BE(fxp->fxID) != 'cjs3'))
-        {
-            return;
-        }
-
-        std::vector<char> patchHeaderChunk;
-        patchHeaderChunk.resize(sizeof(sst::io::patch_header));
-        stream.read(patchHeaderChunk.data(), patchHeaderChunk.size());
-        if (!stream)
-        {
-            return;
-        }
-        auto *ph = (sst::io::patch_header *)(patchHeaderChunk.data());
-        auto xmlSz = mech::endian_read_int32LE(ph->xmlsize);
-
-        if (!memcpy(ph->tag, "sub3", 4) || xmlSz < 0 || xmlSz > 1024 * 1024 * 1024)
-        {
-            std::cerr << "Skipping invalid patch : [" << p.path.u8string() << "]" << std::endl;
-            return;
-        }
-
-        std::vector<char> xmlData;
-        xmlData.resize(xmlSz);
-        stream.read(xmlData.data(), xmlData.size());
-        if (!stream)
-            return;
         try
         {
             auto ins =
                 SQL::Statement(dbh, "INSERT INTO PATCHFEATURE ( \"patch_id\", \"feature\", "
                                     "\"feature_type\", \"feature_ivalue\", \"feature_svalue\" ) "
                                     "VALUES ( ?1, ?2, ?3, ?4, ?5 )");
-            auto feat = extractFeaturesFromXML(xmlData.data());
-            for (auto f : feat)
+
+            for (const auto &f : features)
             {
-                auto ftype = std::get<0>(f);
                 ins.bindi64(1, patchid);
                 ins.bind(2, std::get<0>(f));
                 ins.bind(3, (int)std::get<1>(f));
@@ -924,33 +1012,16 @@ CREATE TABLE IF NOT EXISTS Favorites (
 
                 ins.clearBindings();
                 ins.reset();
-                if (ftype == "TAG")
-                {
-                    searchName << " " << std::get<3>(f);
-                }
             }
 
             ins.finalize();
         }
         catch (const SQL::Exception &e)
         {
-            storage->reportError(e.what(), "PatchDB - FXP Features");
-            return;
-        }
-
-        auto sns = searchName.str();
-        try
-        {
-            auto ins = SQL::Statement(dbh, "UPDATE PATCHES SET search_over=?1 WHERE id=?2");
-            ins.bind(1, sns);
-            ins.bind(2, patchid);
-
-            ins.step();
-            ins.finalize();
-        }
-        catch (const SQL::Exception &e)
-        {
-            storage->reportError(e.what(), "PatchDB - FXP Features");
+            if (storage)
+            {
+                storage->reportError(e.what(), "Database FXP Features");
+            }
             return;
         }
     }
@@ -976,7 +1047,7 @@ CREATE TABLE IF NOT EXISTS Favorites (
         }
         catch (const SQL::Exception &e)
         {
-            storage->reportError(e.what(), "PatchDB - Junk gave Junk");
+            storage->reportError(e.what(), "Database Junk Gave Junk");
         }
     }
 
@@ -996,7 +1067,33 @@ CREATE TABLE IF NOT EXISTS Favorites (
         }
         catch (const SQL::Exception &e)
         {
-            storage->reportError(e.what(), "PatchDB - Junk gave Junk");
+            storage->reportError(e.what(), "Database Junk Gave Junk");
+        }
+    }
+
+    /*
+     * Removing a patch file is something we know about at the moment it happens, so say so
+     * directly rather than making a subsequent full rescan diff the directory tree against
+     * the database in order to rediscover it.
+     */
+    void erasePatchByPath(const std::string &path)
+    {
+        try
+        {
+            auto feat = SQL::Statement(dbh, "DELETE FROM PatchFeature WHERE patch_id IN "
+                                            "(SELECT id FROM Patches WHERE path = ?1)");
+            feat.bind(1, path);
+            feat.step();
+            feat.finalize();
+
+            auto there = SQL::Statement(dbh, "DELETE FROM Patches WHERE path = ?1");
+            there.bind(1, path);
+            there.step();
+            there.finalize();
+        }
+        catch (const SQL::Exception &e)
+        {
+            storage->reportError(e.what(), "Database Erase By Path");
         }
     }
 
@@ -1011,7 +1108,7 @@ CREATE TABLE IF NOT EXISTS Favorites (
         }
         catch (const SQL::Exception &e)
         {
-            storage->reportError(e.what(), "PatchDB - Junk gave Junk");
+            storage->reportError(e.what(), "Database Junk Gave Junk");
         }
     }
     void addRootCategory(const std::string &name, CatType type)
@@ -1032,7 +1129,7 @@ CREATE TABLE IF NOT EXISTS Favorites (
         }
         catch (const SQL::Exception &e)
         {
-            storage->reportError(e.what(), "PatchDB - Category Query");
+            storage->reportError(e.what(), "Database Category Query");
         }
 
         try
@@ -1048,7 +1145,7 @@ CREATE TABLE IF NOT EXISTS Favorites (
         }
         catch (const SQL::Exception &e)
         {
-            storage->reportError(e.what(), "PatchDB - Category Root Insert");
+            storage->reportError(e.what(), "Database Category Root Insert");
         }
     }
 
@@ -1072,7 +1169,7 @@ CREATE TABLE IF NOT EXISTS Favorites (
         }
         catch (const SQL::Exception &e)
         {
-            storage->reportError(e.what(), "PatchDB - Category Query");
+            storage->reportError(e.what(), "Database Category Query");
         }
 
         try
@@ -1099,7 +1196,7 @@ CREATE TABLE IF NOT EXISTS Favorites (
         }
         catch (const SQL::Exception &e)
         {
-            storage->reportError(e.what(), "PatchDB - Category Root Insert");
+            storage->reportError(e.what(), "Database Category Root Insert");
         }
     }
 
@@ -1209,7 +1306,7 @@ std::vector<std::pair<std::string, int>> PatchDB::readAllFeatures()
     }
     catch (SQL::Exception &e)
     {
-        storage->reportError(e.what(), "PatchDB - readFeatures");
+        storage->reportError(e.what(), "Database Read Features");
     }
     return res;
 }
@@ -1234,7 +1331,7 @@ std::vector<std::string> PatchDB::readAllFeatureValueString(const std::string &f
     }
     catch (SQL::Exception &e)
     {
-        storage->reportError(e.what(), "PatchDB - readFeatures");
+        storage->reportError(e.what(), "Database Read Features");
     }
     return res;
 }
@@ -1259,7 +1356,7 @@ std::vector<int> PatchDB::readAllFeatureValueInt(const std::string &feature)
     }
     catch (SQL::Exception &e)
     {
-        storage->reportError(e.what(), "PatchDB - readFeatures");
+        storage->reportError(e.what(), "Database Read Features");
     }
     return res;
 }
@@ -1272,7 +1369,8 @@ std::vector<PatchDB::patchRecord> PatchDB::rawQueryForNameLike(const std::string
     // FIXME - cache this by pushing it to the worker
     std::string query = "select p.id, p.path, p.category, p.name, pf.feature_svalue from Patches "
                         "as p, PatchFeature as pf where pf.patch_id == p.id and pf.feature LIKE "
-                        "'AUTHOR' and p.name LIKE ? ORDER BY p.category_type, p.category, p.name";
+                        "'AUTHOR' and p.name LIKE ? ORDER BY p.category_type, p.category COLLATE "
+                        "NOCASE, p.name COLLATE NOCASE";
 
     try
     {
@@ -1304,7 +1402,7 @@ std::vector<PatchDB::patchRecord> PatchDB::rawQueryForNameLike(const std::string
         }
         else
         {
-            storage->reportError(e.what(), "PatchDB - rawQueryForNameLike");
+            storage->reportError(e.what(), "Database Raw Query For Name Like");
         }
     }
 
@@ -1367,7 +1465,7 @@ std::vector<PatchDB::catRecord> PatchDB::internalCategories(int t, const std::st
     }
     catch (SQL::Exception &e)
     {
-        storage->reportError(e.what(), "PatchDB - Loading Categories");
+        storage->reportError(e.what(), "Database Loading Categories");
     }
 
     return res;
@@ -1383,6 +1481,12 @@ void PatchDB::erasePatchByID(int id)
 {
     prepareForWrites();
     worker->enqueueWorkItem(new WriterWorker::EnQDelete(id));
+}
+
+void PatchDB::erasePatchByPath(const std::string &path)
+{
+    prepareForWrites();
+    worker->enqueueWorkItem(new WriterWorker::EnQDeleteByPath(path));
 }
 
 std::vector<std::string> PatchDB::readUserFavorites()
@@ -1416,7 +1520,7 @@ std::vector<std::string> PatchDB::readUserFavorites()
     catch (SQL::Exception &e)
     {
         // This error really doesn't matter most of the time
-        storage->reportError(e.what(), "PatchDB - Loading Favorites");
+        storage->reportError(e.what(), "Database Loading Favorites");
     }
     return std::vector<std::string>();
 }
@@ -1445,7 +1549,7 @@ PatchDB::readAllPatchPathsWithIdAndModTime()
     catch (SQL::Exception &e)
     {
         // This error really doesn't matter most of the time
-        storage->reportError(e.what(), "PatchDB - Loading Favorites");
+        storage->reportError(e.what(), "Database Loading Favorites");
     }
     return res;
 }
@@ -1473,7 +1577,7 @@ std::string PatchDB::sqlWhereClauseFor(const std::unique_ptr<PatchDBQueryParser:
 {
     auto protect = [](const std::string &s) -> std::string {
         std::vector<std::pair<std::string, std::string>> replacements{{"'", "''"}, {"%", "%%"}};
-        auto res = s;
+        std::string res = s;
         for (const auto &[search, replace] : replacements)
         {
             size_t pos = res.find(search);
@@ -1503,6 +1607,11 @@ std::string PatchDB::sqlWhereClauseFor(const std::unique_ptr<PatchDBQueryParser:
                  !t->children[0]->content.empty())
         {
             oss << "(category LIKE '%" << protect(t->children[0]->content) << "%' )";
+        }
+        else if (t->content == "FAVORITES" || t->content == "FAV")
+        {
+            // Value after = is ignored; any value filters to favorites
+            oss << "(p.path IN (SELECT path FROM Favorites))";
         }
         else
         {
@@ -1541,7 +1650,9 @@ PatchDB::queryFromQueryString(const std::unique_ptr<PatchDBQueryParser::Token> &
                         "author, p.search_over from Patches "
                         "as p, PatchFeature as pf where pf.patch_id == p.id and pf.feature LIKE "
                         "'AUTHOR' and " +
-                        sqlWhereClauseFor(t) + " ORDER BY p.category_type, p.category, p.name";
+                        sqlWhereClauseFor(t) +
+                        " ORDER BY p.category_type, p.category COLLATE NOCASE, p.name "
+                        "COLLATE NOCASE";
 
     // std::cout << "QUERY IS \n" << query << "\n";
     try
@@ -1572,7 +1683,7 @@ PatchDB::queryFromQueryString(const std::unique_ptr<PatchDBQueryParser::Token> &
         }
         else
         {
-            storage->reportError(e.what(), "PatchDB - rawQueryForNameLike");
+            storage->reportError(e.what(), "Database Raw Query For Name Like");
         }
     }
 

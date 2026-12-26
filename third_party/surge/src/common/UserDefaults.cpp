@@ -57,6 +57,9 @@ std::string defaultKeyToString(DefaultKey k)
     case MPEPitchBendRange:
         r = "mpePitchBendRange";
         break;
+    case MPETimbreIsUnipolar:
+        r = "mpeTimbreIsUnipolar";
+        break;
     case UseCh2Ch3ToPlayScenesIndividually:
         r = "useCh2Ch3ToPlayScenesIndividually";
         break;
@@ -118,6 +121,9 @@ std::string defaultKeyToString(DefaultKey k)
     case RetainPatchSearchboxAfterLoad:
         r = "retainPatchSearchboxAfterLoad";
         break;
+    case RetriggerHeldNotesOnPatchChange:
+        r = "retriggerHeldNotesOnPatchChange";
+        break;
     case OverrideTuningOnPatchLoad:
         r = "overrideTuningOnPatchLoad";
         break;
@@ -127,6 +133,9 @@ std::string defaultKeyToString(DefaultKey k)
     case OverrideTempoOnPatchLoad:
         r = "overrideTempoOnPatchLoad";
         break;
+    case DefaultTransposeByTuningPeriod:
+        r = "defaultTransposeByTuningPeriod";
+        break;
     case DefaultPatchAuthor:
         r = "defaultPatchAuthor";
         break;
@@ -135,6 +144,12 @@ std::string defaultKeyToString(DefaultKey k)
         break;
     case AppendOriginalPatchBy:
         r = "appendOriginalPatchBy";
+        break;
+    case EnablePatchBackups:
+        r = "enablePatchBackups";
+        break;
+    case PatchBackupInterval:
+        r = "patchBackupInterval";
         break;
     case ModWindowShowsValues:
         r = "modWindowShowsValues";
@@ -148,8 +163,14 @@ std::string defaultKeyToString(DefaultKey k)
     case ShowVirtualKeyboard_Standalone:
         r = "showVirtualKeyboardStandalone";
         break;
+    case VirtualKeyboardClickSetsVelocity:
+        r = "virtualKeyboardClickSetsVelocity";
+        break;
     case VirtualKeyboardLayout:
         r = "virtualKeyboardLayout";
+        break;
+    case UseSoftwareRenderer:
+        r = "useSoftwareRenderer";
         break;
     case InitialPatchName:
         r = "initialPatchName";
@@ -172,6 +193,9 @@ std::string defaultKeyToString(DefaultKey k)
     case LastWavetablePath:
         r = "lastWavetablePath";
         break;
+    case LastIRPath:
+        r = "lastIRPath";
+        break;
     // TODO: remove in XT2
     case TabKeyArmsModulators:
         r = "tabKeyArmsModulators";
@@ -184,9 +208,6 @@ std::string defaultKeyToString(DefaultKey k)
         break;
     case PromptToActivateShortcutsOnAccKeypress:
         r = "promptToActivateShortcutsOnAccKeypress";
-        break;
-    case PromptToActivateCategoryAndPatchOnKeypress:
-        r = "promptToActivateCategoryAndPatchOnKeypress";
         break;
     case PromptToLoadOverDirtyPatch:
         r = "promptToLoadOverDirtyPatch";
@@ -205,6 +226,9 @@ std::string defaultKeyToString(DefaultKey k)
         break;
     case FormulaOverlayLocation:
         r = "formulaOverlayLocation";
+        break;
+    case WTScriptOverlayLocation:
+        r = "wtScriptOverlayLocation";
         break;
     case WSAnalysisOverlayLocation:
         r = "wsAnalysisOverlayLocation";
@@ -227,6 +251,9 @@ std::string defaultKeyToString(DefaultKey k)
         break;
     case FormulaOverlayLocationTearOut:
         r = "formulaOverlayLocationTearOut";
+        break;
+    case WTScriptOverlayLocationTearOut:
+        r = "wtScriptOverlayLocationTearOut";
         break;
     case WSAnalysisOverlayLocationTearOut:
         r = "wsAnalysisOverlayLocationTearOut";
@@ -252,6 +279,9 @@ std::string defaultKeyToString(DefaultKey k)
     case FormulaOverlaySizeTearOut:
         r = "formulaOverlaySizeTearOut";
         break;
+    case WTScriptOverlaySizeTearOut:
+        r = "wtScriptOverlaySizeTearOut";
+        break;
     case WSAnalysisOverlaySizeTearOut:
         r = "wsAnalysisOverlaySizeTearOut";
         break;
@@ -274,6 +304,9 @@ std::string defaultKeyToString(DefaultKey k)
     case FormulaOverlayTearOutAlwaysOnTop:
         r = "formulaOverlayTearOutAlwaysOnTop";
         break;
+    case WTScriptOverlayTearOutAlwaysOnTop:
+        r = "wtScriptOverlayTearOutAlwaysOnTop";
+        break;
     case WSAnalysisOverlayTearOutAlwaysOnTop:
         r = "wsAnalysisOverlayTearOutAlwaysOnTop";
         break;
@@ -295,6 +328,9 @@ std::string defaultKeyToString(DefaultKey k)
         break;
     case FormulaOverlayTearOutAlwaysOnTop_Plugin:
         r = "formulaOverlayTearOutAlwaysOnTop_Plugin";
+        break;
+    case WTScriptOverlayTearOutAlwaysOnTop_Plugin:
+        r = "wtScriptOverlayTearOutAlwaysOnTop_Plugin";
         break;
     case WSAnalysisOverlayTearOutAlwaysOnTop_Plugin:
         r = "wsAnalysisOverlayTearOutAlwaysOnTop_Plugin";
@@ -337,6 +373,10 @@ std::string defaultKeyToString(DefaultKey k)
 
     case FocusModEditorAfterAddModulationFrom:
         r = "focusModEditorAfterAddModulationFrom";
+        break;
+
+    case NeverMoveKeyboardFocus:
+        r = "neverMoveKeyboardFocus";
         break;
 
     case IgnoreMIDIProgramChange_Deprecated:

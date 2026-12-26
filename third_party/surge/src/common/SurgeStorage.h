@@ -30,6 +30,7 @@
 #include "tinyxml/tinyxml.h"
 #include "filesystem/import.h"
 #include "sst/cpputils.h"
+#include "sst/basic-blocks/dsp/RNG.h"
 
 #include <vector>
 #include <memory>
@@ -41,10 +42,13 @@
 #include <functional>
 #include <unordered_map>
 #include <map>
+#include <optional>
+#include <span>
 #include <utility>
 #include <type_traits>
 #include <random>
 #include <chrono>
+#include <array>
 
 #include "Tunings.h"
 #include "PatchDB.h"
@@ -70,7 +74,7 @@ const int n_oscs = 3;
 const int n_lfos_voice = 6;
 const int n_lfos_scene = 6;
 const int n_lfos = n_lfos_voice + n_lfos_scene;
-const int max_lfo_indices = 8;
+const int max_lfo_indices = 16;
 const int n_osc_params = 7;
 const int n_egs = 2;
 const int n_fx_params = 12;
@@ -105,9 +109,9 @@ const int FIRoffsetI16 = FIRipolI16_N >> 1;
 // 12 -> 13 (1.7.0 release)      added slider deactivation facility
 //                               Sine LP/HP filters
 //                               Sine/FM2/FM3 feedback extension/bipolar
-// 13 -> 14 (1.8.0 nightlies)    add Phaser Stages/Center/Spread parameters
-//                               add ability to configure Vocoder modulator input (monosum/L/R/stereo)
-//                               add comb filter tuning and compatibility block
+// 13 -> 14 (1.8.0 nightlies)    added Phaser Stages/Center/Spread parameters
+//                               added ability to configure Vocoder modulator input (monosum/L/R/stereo)
+//                               added comb filter tuning and compatibility block
 // 14 -> 15 (1.8.0 release)      the great remapping of filter types (GitHub issue #3006, PR #3329)
 // 15 -> 16 (1.9.0 release)      oscillator retrigger is consistent now (GitHub issue #3171, PR #3785)
 //                               added tuningApplicationMode to patch
@@ -136,9 +140,20 @@ const int FIRoffsetI16 = FIRipolI16_N >> 1;
 //                               added deform option for Release parameter of Filter/Amp EG, which only produces an open gate for the release stage
 // 23 -> 24 (XT 1.3.3 nightlies) added actually functioning extend mode to FM2 oscillator's M1/2 Offset parameter
 //                                     (old patches load with extend disabled even if they had it enabled)
+// 24 -> 25 (XT 1.3.4 nightlies) added storing of Wavetable Script Editor window state
+// 25 -> 26 (XT 1.4.* nightlies) added WT Deform for new WT features
+//                               changed how extend-to-bipolar works for LFO Amplitude parameter
+//                               added DAWExtraState members for saving the state of Lua code editors, and variable group states in debugger
+// 26 -> 27 (XT 1.4.* nightlies) fixed OB-Xd and BP12 legacy streaming for sst-filters upgrade
+//                               fixed extendable parameters not extending in Waveshaper effect
+// 27 -> 28 (XT 1.4.* nightlies) added corrected TX shapes to Sine oscillator
+// 28 -> 29 (XT 1.4.* nightlies) save/load size of ArbitraryBlockStorage segment
+// 29 -> 30 (XT 1.4.* nightlies) reordered Phaser LFO waveforms and added a Saw shape (sst-effects upgrade)
+//                               Modern oscillator can now disable waveforms 2 and 3 to save CPU
+// 30 -> 31 (XT 1.4.* nightlies) Unison Voices parameter gains a deform reading it as Loop Count for Wavetable oscillator (old patches migrated, incl. wtf_loop_sample)
 // clang-format on
 
-const int ff_revision = 24;
+const int ff_revision = 31;
 
 const int n_scene_params = 273;
 const int n_global_params = 11 + n_fx_slots * (n_fx_params + 1); // each param plus a type
@@ -147,6 +162,7 @@ const int n_total_params = n_global_params + 2 * n_scene_params + n_global_postp
 const int n_scenes = 2;
 const int n_filterunits_per_scene = 2;
 const int n_max_filter_subtypes = 16;
+const int n_wt_snapshots = 2;
 
 enum scene_mode
 {
@@ -208,6 +224,12 @@ enum NoiseColorChannels
     MONO = 1
 };
 
+enum NoiseColorValue
+{
+    LEGACY = 0,
+    TILT = 1,
+};
+
 enum CombinatorMode
 {
     cxm_ring = 0,
@@ -248,6 +270,14 @@ const char lfo_trigger_mode_names[n_lfo_trigger_modes][16] = {
     "Random",
 };
 
+enum lfo_retrigger_mode
+{
+    lrm_first_note_only = 0,
+    lrm_every_new_note,
+
+    n_lfo_retrigger_modes,
+};
+
 enum character_mode
 {
     cm_warm = 0,
@@ -285,9 +315,9 @@ enum osc_type
     n_osc_types,
 };
 
-const char osc_type_names[n_osc_types][24] = {"Classic",  "Sine",   "Wavetable", "S&H Noise",
-                                              "Audio In", "FM3",    "FM2",       "Window",
-                                              "Modern",   "String", "Twist",     "Alias",
+const char osc_type_names[n_osc_types][24] = {"Classic",     "Sine",   "Wavetable", "S&H Noise",
+                                              "Audio Input", "FM3",    "FM2",       "Window",
+                                              "Modern",      "String", "Twist",     "Alias",
                                               /*, "Phase Distortion", "Chaos", "FM4"*/};
 
 const char osc_type_shortnames[n_osc_types][24] = {"Classic",  "Sine",   "WT",    "S&H Noise",
@@ -345,6 +375,13 @@ enum fxchains
     fxc_sceneb,
     fxc_send,
     fxc_global,
+};
+
+const char fxchain_names[n_fx_chains][NAMECHARS] = {
+    "Scene A Insert FX Chain",
+    "Scene B Insert FX Chain",
+    "Send FX Chain",
+    "Global FX Chain",
 };
 
 const char fxslot_names[n_fx_slots][NAMECHARS] = {
@@ -414,6 +451,8 @@ enum fx_type
     fxt_spring_reverb,
     fxt_bonsai,
     fxt_audio_input,
+    fxt_floaty_delay,
+    fxt_convolution,
 
     n_fx_types,
 };
@@ -447,19 +486,22 @@ const char fx_type_names[n_fx_types][32] = {"Off",
                                             "Mid-Side Tool",
                                             "Spring Reverb",
                                             "Bonsai",
-                                            "Audio Input"};
+                                            "Audio Input",
+                                            "Floaty Delay",
+                                            "Convolution"};
 
 const char fx_type_shortnames[n_fx_types][16] = {
-    "Off",         "Delay",      "Reverb 1",      "Phaser",        "Rotary",     "Distortion",
-    "EQ",          "Freq Shift", "Conditioner",   "Chorus",        "Vocoder",    "Reverb 2",
-    "Flanger",     "Ring Mod",   "Airwindows",    "Neuron",        "Graphic EQ", "Resonator",
-    "CHOW",        "Exciter",    "Ensemble",      "Combulator",    "Nimbus",     "Tape",
-    "Treemonster", "Waveshaper", "Mid-Side Tool", "Spring Reverb", "Bonsai",     "Audio In"};
+    "Off",          "Delay",      "Reverb 1",      "Phaser",        "Rotary",     "Distortion",
+    "EQ",           "Freq Shift", "Conditioner",   "Chorus",        "Vocoder",    "Reverb 2",
+    "Flanger",      "Ring Mod",   "Airwindows",    "Neuron",        "Graphic EQ", "Resonator",
+    "CHOW",         "Exciter",    "Ensemble",      "Combulator",    "Nimbus",     "Tape",
+    "Treemonster",  "Waveshaper", "Mid-Side Tool", "Spring Reverb", "Bonsai",     "Audio In",
+    "Floaty Delay", "Convolution"};
 
 const char fx_type_acronyms[n_fx_types][8] = {
-    "OFF", "DLY", "RV1", "PH",   "ROT", "DIST", "EQ",  "FRQ", "DYN", "CH",
-    "VOC", "RV2", "FL",  "RM",   "AW",  "NEU",  "GEQ", "RES", "CHW", "XCT",
-    "ENS", "CMB", "NIM", "TAPE", "TM",  "WS",   "M-S", "SRV", "BON", "IN"};
+    "OFF", "DLY",  "RV1", "PH", "ROT", "DIST", "EQ",  "FRQ", "DYN", "CH",  "VOC",
+    "RV2", "FL",   "RM",  "AW", "NEU", "GEQ",  "RES", "CHW", "XCT", "ENS", "CMB",
+    "NIM", "TAPE", "TM",  "WS", "M-S", "SRV",  "BON", "IN",  "FDL", "IR"};
 
 enum fx_bypass
 {
@@ -544,8 +586,15 @@ const int lt_num_deforms[n_lfo_types] = {
     3, // lt_envelope
     2, // lt_stepseq
     0, // lt_mseg
-    3, // lt_formula
+    0, // lt_formula
 };
+
+// Special path tokens.
+constexpr std::string_view pt_user_ir("%UserIR%");            // Refers to userIRsPath
+constexpr std::string_view pt_extra_user_ir("%ExtraUserIR%"); // Refers to extraUserIRsPath
+constexpr std::string_view
+    pt_extra_3p_user_ir("%Extra3pUserIR%");            // Refers to extraThirdPartyIRsPath
+constexpr std::string_view pt_sys_data("%SurgeData%"); // Refers to datapath
 
 /*
  * With 1.8 for compactness all the filter names and stuff went to a separate header
@@ -613,6 +662,13 @@ struct MidiKeyState
     char lastdetune;
     int32_t lastNoteIdForKey;
     int64_t voiceOrder;
+    /*
+     * Whether the key is physically down. Deliberately distinct from keystate, which is
+     * NOT cleared when a key is released under a pedal (that is what keeps the note in the
+     * mono fallback pool), and so cannot answer "is this key actually held".
+     */
+    bool keyIsDown;
+    bool sostenutoCaptured;
 };
 
 struct MidiChannelState
@@ -623,11 +679,76 @@ struct MidiChannelState
     int pitchBend;
     bool nrpn_last;
     bool hold;
+    bool sostenuto;
     float pan;
     float pitchBendInSemitones;
     float pressure;
     float timbre;
 };
+
+// the largest block a patch or wtscript will write, and so the largest we will read back
+constexpr std::uint64_t maxArbitraryBlockStorageSize{256 * 1024 * 1024};
+
+// Arbitrary block storage helpers.
+// Arbitrary block storage can be used to save/load arbitrary blocks from the
+// patch and is available in particular places like the FX storage. An arbitrary block storage is
+// a vector<uint8_t>. This class captures that vector and provides helpers for working with it.
+struct ArbitraryBlockStorage
+{
+    std::vector<std::uint8_t> &data;
+
+    ArbitraryBlockStorage(std::vector<std::uint8_t> &v) : data(v) {}
+
+    // These will return an empty span if T is invalid size for the vector.
+    template <typename T> std::span<T> as()
+    {
+        if (data.size() % sizeof(T))
+            return std::span<T>();
+        return std::span<T>(reinterpret_cast<T *>(data.data()), data.size() / sizeof(T));
+    }
+
+    template <typename T> std::span<const T> as() const
+    {
+        if (data.size() % sizeof(T))
+            return std::span<const T>();
+        return std::span<const T>(reinterpret_cast<T *>(data.data()), data.size() / sizeof(T));
+    }
+
+    template <typename T> static std::span<T> as(std::vector<std::uint8_t> &v)
+    {
+        if (v.size() % sizeof(T))
+            return std::span<T>();
+        return std::span<T>(reinterpret_cast<T *>(v.data()), v.size() / sizeof(T));
+    }
+
+    template <typename T> static std::span<const T> as(const std::vector<std::uint8_t> &v)
+    {
+        if (v.size() % sizeof(T))
+            return std::span<const T>();
+        return std::span<const T>(reinterpret_cast<T *>(v.data()), v.size() / sizeof(T));
+    }
+
+    // These will all throw invalid_argument if there's an issue with size.
+    float to_float() const;
+    std::string to_string() const;
+
+    // Helpers for creating the vector v for the map.
+    static std::shared_ptr<std::vector<std::uint8_t>> from_float(const float f);
+    static std::shared_ptr<std::vector<std::uint8_t>> from_floats(std::span<const float> fs);
+    static std::shared_ptr<std::vector<std::uint8_t>> from_string(const std::string &s);
+};
+
+namespace Surge
+{
+namespace WavetableScript
+{
+// Defined in WavetableScriptEvaluator.h / WtGenService.h; referenced here only through
+// shared_ptr / unique_ptr, so forward declarations are enough.
+struct SnapshotBundle;
+class WtGenService;
+
+} // namespace WavetableScript
+} // namespace Surge
 
 // I have used the ordering here in SurgeGUIEditor to iterate. Be careful if type or retrigger move
 // from first/last position.
@@ -640,9 +761,16 @@ struct OscillatorStorage : public CountedSetUserData // The counted set is the w
     Wavetable wt;
 
     std::string wavetable_display_name;
-    std::string wavetable_formula = "";
-    int wavetable_formula_res_base = 5, // 32 * 2^this
-        wavetable_formula_nframes = 10;
+    std::string wavetable_script = "";
+    int wavetable_script_res_base = 5, // 32 * 2^this
+        wavetable_script_nframes = 10;
+    std::array<std::unique_ptr<Wavetable>, n_wt_snapshots> wtSnapshots;
+
+    // Immutable, refcount-shared copy of wtSnapshots for off-thread generation, rebuilt
+    // copy-on-mutate (bumped by wtSnapshotsVersion). Only read/written in SnapshotBundle::current()
+    // under wtSnapshotMutex; the worker holds its own copy, so this handle is never shared.
+    std::shared_ptr<const Surge::WavetableScript::SnapshotBundle> wtSnapshotBundle;
+    uint64_t wtSnapshotsVersion{0};
 
     void *queue_xmldata;
     int queue_type;
@@ -712,6 +840,21 @@ struct FxStorage
 
     // like this one!
     fxslot_positions fxslot;
+
+    // Storage of arbitrary data for the FX. This storage should be considered
+    // read-only in realtime code (such as the audio thread), since
+    // modifications can result in allocations. This data is saved out as part
+    // of the patch. The string keys must be a maximum of 255 characters, for
+    // patch-saving purposes; otherwise, they will not be saved out.
+    //
+    // The value of this map is shared, to make undo/redo significantly cheaper.
+    // This means that as a consumer you must be *very careful* about this and
+    // either (1) treat it as read-only, or (2) update a copy when changing, as
+    // appropriate.
+    std::unordered_map<std::string, std::shared_ptr<std::vector<std::uint8_t>>> user_data;
+
+    // Construct helper for a given user data key.
+    inline const ArbitraryBlockStorage by_key(const std::string &key) { return *user_data[key]; }
 };
 
 struct SurgeSceneStorage
@@ -757,6 +900,7 @@ struct SurgeSceneStorage
 };
 
 const int n_stepseqsteps = 16;
+
 struct StepSequencerStorage
 {
     float steps[n_stepseqsteps];
@@ -765,7 +909,8 @@ struct StepSequencerStorage
     uint64_t trigmask;
 };
 
-const int max_msegs = 128;
+const int max_msegs = 256;
+
 struct MSEGStorage
 {
     struct segment // If you add something here fix blankAllSegments in MSEGModulationHelper
@@ -795,10 +940,17 @@ struct MSEGStorage
             TRIANGLE,
             HOLD,
             SAWTOOTH,
-            RESERVED, // used to be Spike, but it broke some MSEG model constraints,
-                      // so we ditched it - can add a different curve type later on!
+            NONE, // used to be Spike, but it broke some MSEG model constraints, so we ditched it
             BUMP,
             SMOOTH_STAIRS,
+            RATCHET_1,
+            RATCHET_2,
+            RATCHET_3,
+            RATCHET_4,
+            RATCHET_5,
+            RATCHET_6,
+            RATCHET_7,
+            RATCHET_8,
         } type;
     };
 
@@ -827,7 +979,12 @@ struct MSEGStorage
                        // at current value and progress to end once
     } loopMode = LOOP;
 
-    int loop_start = -1, loop_end = -1; // -1 signifies the entire MSEG in this context
+    static constexpr int kLoopPointUnset = -13214;
+
+    // loop_start: 0..n_activeSegments (n_activeSegments = starts at very last point)
+    // loop_end:   -1..n_activeSegments-1 (-1 = ends at very first point, point 0)
+    // Either field == kLoopPointUnset means "unset, use full-range default"
+    int loop_start = kLoopPointUnset, loop_end = kLoopPointUnset;
 
     int n_activeSegments = 0;
     std::array<segment, max_msegs> segments;
@@ -860,6 +1017,12 @@ struct FormulaModulatorStorage
     std::string formulaString = "";
     size_t formulaHash = 0;
 
+    struct Labels
+    {
+        std::string amplitude, deform, phase, rate;
+    };
+    std::shared_ptr<Labels> labels;
+
     // these values stream so don't change the numerical equivalents
     enum Interpreter
     {
@@ -888,8 +1051,8 @@ struct DAWExtraStateStorage
      * 1. Add it here with a reasonable default.
      * 2. In the SurgeGUIEditor constructor, read off the value
      * 3. In SurgeGUIEditor::populateDawExtraState write it
-     * 4. In SurgeGUIEditor::loadDawExtraState read it (this will probably be pretty similar to
-     *    the constructor code in step 4, but this is the step when restoring, as opposed to
+     * 4. In SurgeGUIEditor::loadFromDawExtraState read it (this will probably be pretty similar to
+     *    the constructor code in step 2, but this is the step when restoring, as opposed to
      *    creating an object).
      * 5. In SurgePatch load_xml()/save_xml() read and write it
      *
@@ -910,16 +1073,145 @@ struct DAWExtraStateStorage
             int timeEditMode = 0;
         } msegEditState[n_scenes][n_lfos];
 
+        struct ModulationSourceButtonState
+        {
+            int index{0};
+        } modulationSourceButtonState[n_scenes][n_lfos];
+
+        void clearAllModulationSourceButtonStates()
+        {
+            for (int s = 0; s < n_scenes; s++)
+            {
+                for (int o = 0; o < n_lfos; o++)
+                {
+                    modulationSourceButtonState[s][o].index = 0;
+                }
+            }
+        }
+
+        /*
+         * Window state parameters for Formula Editor overlay
+         * codeOrPrelude: Code editor selected tab
+         * debuggerOpen: Debug panel toggle
+         */
+
+        struct CodeEditorState
+        {
+            int scroll{0};
+            int caretPosition{0};
+            int selectStart{0};
+            int selectEnd{0};
+
+            bool popupOpen{false};
+            int popupType{0};
+            bool popupCaseSensitive{false};
+            bool popupWholeWord{false};
+            int popupCurrentResult{0};
+
+            std ::string popupText1{""};
+            std ::string popupText2{""};
+        };
+
         struct FormulaEditState
         {
             int codeOrPrelude{0};
+
             bool debuggerOpen{false};
+            bool debuggerUserVariablesOpen{true};
+            bool debuggerBuiltInVariablesOpen{true};
+            bool debuggerGroupState[8]{true, true, true, true, true, true, true, true};
+            std::string debuggerFilterText{""};
+            CodeEditorState codeEditor;
+
         } formulaEditState[n_scenes][n_lfos];
+
+        FormulaEditState originalState;
+
+        void clearCodeEditorState(CodeEditorState &codeEditor)
+        {
+            codeEditor.scroll = originalState.codeEditor.scroll;
+            codeEditor.caretPosition = originalState.codeEditor.caretPosition;
+
+            codeEditor.selectStart = originalState.codeEditor.selectStart;
+            codeEditor.selectEnd = originalState.codeEditor.selectEnd;
+
+            codeEditor.popupOpen = originalState.codeEditor.popupOpen;
+            codeEditor.popupType = originalState.codeEditor.popupType;
+            codeEditor.popupCaseSensitive = originalState.codeEditor.popupCaseSensitive;
+            codeEditor.popupWholeWord = originalState.codeEditor.popupWholeWord;
+            codeEditor.popupText1 = originalState.codeEditor.popupText1;
+            codeEditor.popupCurrentResult = originalState.codeEditor.popupCurrentResult;
+            codeEditor.popupText2 = originalState.codeEditor.popupText2;
+        }
+
+        void clearAllFormulaStatesInScene(int sc)
+        {
+            for (int i = 0; i < n_lfos; i++)
+            {
+                clearFormulaStateInScene(sc, i);
+            }
+        }
+
+        void clearFormulaStateInScene(int sc, int id)
+        {
+            formulaEditState[sc][id].debuggerFilterText = originalState.debuggerFilterText;
+            formulaEditState[sc][id].debuggerBuiltInVariablesOpen =
+                originalState.debuggerBuiltInVariablesOpen;
+            formulaEditState[sc][id].debuggerUserVariablesOpen =
+                originalState.debuggerUserVariablesOpen;
+
+            for (int i = 0; i < 8; i++)
+            {
+                formulaEditState[sc][id].debuggerGroupState[i] = true;
+            }
+            formulaEditState[sc][id].debuggerOpen = originalState.debuggerOpen;
+
+            clearCodeEditorState(formulaEditState[sc][id].codeEditor);
+        }
+
+        void clearAllFormulaStates()
+        {
+            for (int i = 0; i < n_scenes; i++)
+            {
+                clearAllFormulaStatesInScene(i);
+            }
+        }
+
+        void clearAllWTSEStateInScene(int sc)
+        {
+            for (int i = 0; i < n_oscs; i++)
+            {
+                clearWTSEStateInScene(sc, i);
+            }
+        }
+
+        void clearWTSEStateInScene(int sc, int i)
+        {
+            clearCodeEditorState(wavetableScriptEditState[sc][i].codeEditor);
+        }
+
+        void clearAllWTSEStates()
+        {
+            for (int i = 0; i < n_scenes; i++)
+            {
+                clearAllWTSEStateInScene(i);
+            }
+        }
 
         struct
         {
             bool hasCustomEditor = false;
         } oscExtraEditState[n_scenes][n_lfos];
+
+        /*
+         * Window state parameters for WTSE overlay
+         * codeOrPrelude: Code editor selected tab
+         */
+        struct WavetableScriptEditState
+        {
+            int codeOrPrelude{0};
+            CodeEditorState codeEditor;
+        } wavetableScriptEditState[n_scenes][n_oscs];
 
         struct OverlayState
         {
@@ -951,6 +1243,11 @@ struct DAWExtraStateStorage
             bool dc_kill = false;
             bool sync_draw = false;
 
+            // Keytrack trigger mode: which held key drives the trigger, and how many cycles of
+            // that note are shown. See WaveformDisplay::Parameters for the mappings.
+            int keytrack_source = 2; // 0 = lowest, 1 = highest, 2 = latest
+            float keytrack_cycles = 0.05f;
+
             // Spectrum values.
             float noise_floor = 0.f;
             float max_db = 1.f;
@@ -965,6 +1262,7 @@ struct DAWExtraStateStorage
 
     bool mpeEnabled = false;
     int mpePitchBendRange = -1;
+    bool mpeTimbreIsUnipolar = false;
 
     bool hasScale = false;
     std::string scaleContents = "";
@@ -974,6 +1272,7 @@ struct DAWExtraStateStorage
     std::string mappingName = "";
 
     bool mapChannelToOctave = false;
+    bool transposeByTuningPeriod = false;
 
     std::map<int, int> midictrl_map;           // param -> midictrl
     std::map<int, int> midichan_map;           // param -> midichan
@@ -988,8 +1287,10 @@ struct DAWExtraStateStorage
     bool isDirty{false};
 
     bool disconnectFromOddSoundMTS{false};
+    bool oddsoundMTSActiveAsMain{false};
 
     int oscPortIn{DEFAULT_OSC_PORT_IN};
+    int oscPortInLastBound{0}; // Tracks bound port for restoration, 0 = never bound
     int oscPortOut{DEFAULT_OSC_PORT_OUT};
     std::string oscIPAddrOut{DEFAULT_OSC_IPADDR_OUT};
     bool oscStartIn{false};
@@ -1008,6 +1309,12 @@ struct PatchTuningStorage
 
 class SurgeStorage;
 
+// Forward declare binn to avoid including binn.h into this header
+#ifndef BINN_H
+struct binn_struct;
+typedef struct binn_struct binn;
+#endif
+
 class SurgePatch
 {
   public:
@@ -1016,7 +1323,7 @@ class SurgePatch
     void init_default_values();
     void update_controls(bool init = false, void *init_osc = 0, bool from_stream = false);
     void do_morph();
-    void copy_scenedata(pdata *, int scene);
+    void copy_scenedata(pdata *, pdata *, int scene);
     void copy_globaldata(pdata *);
 
     // load/save
@@ -1035,8 +1342,16 @@ class SurgePatch
     void formulaFromXMLElement(FormulaModulatorStorage *ms, TiXmlElement *parent) const;
 
     void load_patch(const void *data, int size, bool preset);
+    unsigned int load_arbitrary_block_storage(const void *data, std::size_t remainder);
+    void load_arbitrary_block_storage_xml(const TiXmlElement *patch);
+    bool hasAnySnapshots() const;
     unsigned int save_patch(void **data);
+    std::vector<std::uint8_t> save_arbitrary_block_storage();
+    static bool writeOscSnapshotsToBinn(binn *oscmap, const OscillatorStorage &osc);
+    static bool readOscSnapshotsFromBinn(binn *oscmap, OscillatorStorage &osc,
+                                         SurgeStorage *storage);
     Parameter *parameterFromOSCName(std::string stName);
+    void captureWavetableSnapshot(int scene, int srcOsc, int dstOsc, int slot);
 
     // data
     SurgeSceneStorage scene[n_scenes], morphscene;
@@ -1064,6 +1379,7 @@ class SurgePatch
     FormulaModulatorStorage formulamods[n_scenes][n_lfos];
 
     PatchTuningStorage patchTuning;
+    bool snapshotsStoredInPatch = false;
     DAWExtraStateStorage dawExtraState;
 
     std::vector<Parameter *> param_ptr;
@@ -1071,6 +1387,7 @@ class SurgePatch
 
     std::vector<ModulationRouting> modulation_global;
     pdata scenedata[n_scenes][n_scene_params];
+    pdata scenedataOrig[n_scenes][n_scene_params];
     pdata globaldata[n_global_params];
     void *patchptr;
     SurgeStorage *storage;
@@ -1122,29 +1439,30 @@ class SurgePatch
     int32_t paramModulationCount{0};
     static constexpr int maxMonophonicParamModulations = 256;
     std::array<MonophonicParamModulation, maxMonophonicParamModulations> monophonicParamModulations;
+    int claimedArbitraryBlockStorageSize{0};
 };
 
 struct Patch
 {
     std::string name;
     fs::path path;
-    uint64_t lastModTime;
-    int category;
-    int order;
-    bool isFavorite;
+    uint64_t lastModTime{0};
+    int category{0};
+    int order{0};
+    bool isFavorite{false};
 };
 
 struct PatchCategory
 {
     std::string name;
-    int order;
+    int order{0};
     std::vector<PatchCategory> children;
-    bool isRoot;
-    bool isFactory;
+    bool isRoot{false};
+    bool isFactory{false};
 
-    int internalid;
-    int numberOfPatchesInCategory;
-    int numberOfPatchesInCategoryAndChildren;
+    int internalid{0};
+    int numberOfPatchesInCategory{0};
+    int numberOfPatchesInCategoryAndChildren{0};
 };
 
 enum surge_copysource
@@ -1184,6 +1502,7 @@ struct ScenesOutputData
 };
 
 struct FxUserPreset;
+struct FxChainUserPreset;
 struct ModulatorPreset;
 } // namespace Storage
 namespace Memory
@@ -1200,9 +1519,6 @@ namespace sst::basic_blocks::tables
 {
 struct SurgeSincTableProvider;
 }
-
-/* SurgeXXL: the plugin's user data folder (Patches, Wavetables), set before a SurgeStorage is made */
-std::string &surgeXXLUserDataPath();
 
 class alignas(16) SurgeStorage
 {
@@ -1226,6 +1542,20 @@ class alignas(16) SurgeStorage
     // Ring buffer that holds the audio output, used for the oscilloscope. Will hold a bit under 1/4
     // second of data, assuming the sample rate is 48k.
     sst::cpputils::StereoRingBuffer<float, 8192> audioOut;
+
+    // Held-key state published for the oscilloscope's keytrack trigger mode. Written on the audio
+    // thread from SurgeSynthesizer::updateHighLowKeys whenever the held note set changes, and read
+    // from the UI thread. A key of -1 means no note is held in that scene. latestOrder is the
+    // arrival stamp of the latest key, so a reader can pick the newest one across both scenes.
+    struct HeldKeyState
+    {
+        std::atomic<int> lowest{-1};
+        std::atomic<int> highest{-1};
+        std::atomic<int> latest{-1};
+        std::atomic<uint64_t> latestOrder{0};
+    };
+
+    HeldKeyState heldKeys[n_scenes];
 
     struct SurgeStorageConfig
     {
@@ -1299,6 +1629,9 @@ class alignas(16) SurgeStorage
     std::string initPatchName{"Init Saw"}, initPatchCategory{"Templates"},
         initPatchCategoryType{"Factory"};
 
+    // index into patch_list, or -1 if the configured init patch is no longer installed
+    int findInitPatchIndex() const;
+
     static constexpr int tuning_table_size = 512;
     float table_pitch alignas(16)[tuning_table_size];
     float table_pitch_inv alignas(16)[tuning_table_size];
@@ -1330,9 +1663,12 @@ class alignas(16) SurgeStorage
     float temposyncratio, temposyncratio_inv; // 1.f is 120 BPM
     float unstreamedTempo{120.f};             // this one is in actual BPM
     double songpos;
+    bool isPlaying{false}; // host transport state
     void init_tables();
     float nyquist_pitch;
     int last_key[2]; // TODO: FIX SCENE ASSUMPTION
+    // The channel last_key sounded on, since tuning can differ by channel (octave shift, MTS-ESP)
+    int last_channel[2];
     TiXmlElement *getSnapshotSection(const char *name);
     void load_midi_controllers();
     void write_midi_controllers_to_user_default();
@@ -1347,12 +1683,34 @@ class alignas(16) SurgeStorage
     bool oscReceiving{false};
     bool oscSending{false};
 
+    /*
+     * A bit of a cheat - this isn't really the storage, but is updated by the synth at render time.
+     * We put it here so LFOS can get it, which formula needs
+     */
+    std::atomic<int> activeVoiceCount{0};
+
     bool getOverrideDataHome(std::string &value);
     void createUserDirectory();
+
+    // Recompute userDataPathValid, userDefaultFilePath and all userDataPath-derived
+    // sub-paths (Patches, Wavetables, Skins, etc) from the current userDataPath.
+    // Call after any change to userDataPath.
+    void initializeUserDataPaths();
+
+    // Methods for handling user data path override stored in a separate file
+    // This returns path.empty() if there's no override, or if the configured
+    // override is invalid (in which case an error is also reported).
+    fs::path getOverridenUserPath();
+    void setOverridenUserPath(const fs::path *path);
+
+    fs::path resolvePathTokens(fs::path path);
 
     void refresh_wtlist();
     void refresh_wtlistAddDir(bool userDir, const std::string &subdir);
     void refresh_wtlistFrom(bool isUser, const fs::path &from, const std::string &subdir);
+    void refresh_irlist();
+    void refresh_irlistAddDir(bool userDir, const std::string &subdir);
+    void refresh_irlistFrom(bool isUser, const fs::path &from, const std::string &subdir);
     void refresh_patchlist();
     void refreshPatchlistAddDir(bool userDir, std::string subdir);
 
@@ -1365,10 +1723,23 @@ class alignas(16) SurgeStorage
 
     void load_wt(int id, Wavetable *wt, OscillatorStorage *);
     void load_wt(std::string filename, Wavetable *wt, OscillatorStorage *);
-    bool load_wt_wt(std::string filename, Wavetable *wt);
+    bool load_wt_wt(std::string filename, Wavetable *wt, std::string &metadata);
     bool load_wt_wt_mem(const char *data, const size_t dataSize, Wavetable *wt);
-    bool load_wt_wav_portable(std::string filename, Wavetable *wt);
-    std::string export_wt_wav_portable(std::string fbase, Wavetable *wt);
+    bool load_wt_wav_portable(std::string filename, Wavetable *wt, std::string &metadata);
+    std::string export_wt_wav_portable(const fs::path &fpath, Wavetable *wt,
+                                       const std::string &metadata, bool exportForSerum = false);
+    std::string export_wt_wav_frames_portable(const fs::path &parentDir,
+                                              const std::string &baseName, Wavetable *wt);
+    bool export_wt_wt_portable(const fs::path &fpath, Wavetable *wt, const std::string &metadata);
+
+    std::string make_wt_metadata(OscillatorStorage *);
+    bool parse_wt_metadata(const std::string &, OscillatorStorage *);
+
+    // This allocates vectors, so be careful when/where you call it.
+    // Provided by the UI.
+    using AudioFileInput = std::tuple<std::int64_t, std::vector<std::vector<float>>>;
+    std::function<AudioFileInput(std::string)> load_audio_file{nullptr};
+
     void clipboard_copy(int type, int scene, int entry, modsources ms = ms_original);
     // this function is a bit of a hack to stop me having a reference to SurgeSynth here
     // and also to stop me having to move all of isValidModulation and its buddies onto SurgeStorage
@@ -1391,6 +1762,7 @@ class alignas(16) SurgeStorage
     int firstUserCategory;
     std::vector<int> patchOrdering;
     std::vector<int> patchCategoryOrdering;
+    std::vector<int> favoritesOrdering;
     std::array<std::array<int, 128>, 128> patchIdToMidiBankAndProgram;
 
     // The in-memory wavetable database
@@ -1401,23 +1773,43 @@ class alignas(16) SurgeStorage
     std::vector<int> wtOrdering;
     std::vector<int> wtCategoryOrdering;
 
+    // The in-memory IR database
+    std::vector<Patch> ir_list;
+    std::vector<PatchCategory> ir_category;
+    int firstThirdPartyIRCategory;
+    int firstUserIRCategory;
+    std::vector<int> irOrdering;
+    std::vector<int> irCategoryOrdering;
+
     std::unique_ptr<Surge::Storage::FxUserPreset> fxUserPreset;
+    std::unique_ptr<Surge::Storage::FxChainUserPreset> fxChainUserPreset;
     std::unique_ptr<Surge::Storage::ModulatorPreset> modulatorPreset;
 
     bool datapathOverriden{false};
     fs::path datapath;
     fs::path userDefaultFilePath;
     fs::path userDataPath;
+    fs::path localAppDataPath; // Path for storing app-level config like user data path override
     fs::path userPatchesPath;
     fs::path userPatchesMidiProgramChangePath;
     fs::path userWavetablesPath;
+    fs::path userIRsPath;
     fs::path userModulatorSettingsPath;
     fs::path userFXPath;
+    fs::path userFXChainPath;
     fs::path userWavetablesExportPath;
+    fs::path userWavetableScriptsPath;
     fs::path userSkinsPath;
+    // Timestamped periodic patch backups. Deliberately a sibling of userPatchesPath rather than
+    // a child, so refresh_patchlist() never scans it and backups stay out of the patch database.
+    fs::path userBackupsPath;
     fs::path userMidiMappingsPath;
     fs::path extraThirdPartyWavetablesPath; // used by rack
     fs::path extraUserWavetablesPath;       // used by rack
+    fs::path extraThirdPartyIRsPath;
+    fs::path extraUserIRsPath;
+
+    fs::path calculateStandardUserDataPath(const std::string &sxt) const;
 
     std::atomic<bool> userDataPathValid{false};
 
@@ -1429,6 +1821,23 @@ class alignas(16) SurgeStorage
     void storeMidiMappingToName(std::string name);
 
     std::mutex waveTableDataMutex;
+
+    // Guards oscdata.wtSnapshots mutations + wtSnapshotsVersion bumps against the
+    // copy-on-mutate SnapshotBundle rebuild. Distinct from waveTableDataMutex; the two are
+    // never held nested except captureWavetableSnapshot (waveTableDataMutex outer,
+    // wtSnapshotMutex inner).
+    std::mutex wtSnapshotMutex;
+
+    // Per-(scene,osc) token guarding against a mid-generate wt swap. Only ever read or written
+    // under waveTableDataMutex: bumped whenever an oscillator's wt is replaced outside the
+    // WtGenService (patch load, undo/redo, wt load, paste), captured at Generate submit,
+    // re-checked by the worker before publishing (skip on mismatch). Indexed scene * n_oscs + osc.
+    std::array<uint64_t, n_scenes * n_oscs> wtGenPublishToken{};
+
+    // Background wavetable-script generation worker. Declared after _patch and
+    // waveTableDataMutex so ~SurgeStorage destructs (and joins) it before them.
+    std::unique_ptr<Surge::WavetableScript::WtGenService> wtGenService;
+
     std::recursive_mutex modRoutingMutex;
     Wavetable WindowWT;
 
@@ -1488,10 +1897,24 @@ class alignas(16) SurgeStorage
     bool hasPatchStoredTuning{false};
 
     std::atomic<bool> mapChannelToOctave; // When other midi modes come along, clean this up.
+    std::atomic<bool> transposeByTuningPeriod{false};
+
+    std::atomic<bool> useSustainAsModulatorOnly{false};
+
+    // For edits the host can't see as a parameter change. Never call these from the parameter
+    // setters: host automation and MIDI CC go through those, and must not dirty the project.
+    std::atomic<bool> hostStateChanged{false};
+    void markHostStateChanged() { hostStateChanged = true; }
+    void markPatchEdited()
+    {
+        getPatch().isDirty = true;
+        hostStateChanged = true;
+    }
 
     bool mpeEnabled{false};
 
     int oscPortIn{DEFAULT_OSC_PORT_IN};
+    int oscPortInLastBound{0}; // Tracks bound port for restoration, 0 = never bound
     int oscPortOut{DEFAULT_OSC_PORT_OUT};
     std::string oscOutIP{"127.0.0.1"};
     bool oscStartIn{false};
@@ -1615,6 +2038,7 @@ class alignas(16) SurgeStorage
     void disconnect_as_oddsound_main();
     uint64_t lastSentTuningUpdate{0}; // since tuning update starts at 2
     void send_tuning_update();
+    void publish_tuning_as_oddsound_main();
     std::atomic<bool> uiThreadChecksTunings{false};
 #endif
     MTSClient *oddsound_mts_client = nullptr;
@@ -1626,6 +2050,17 @@ class alignas(16) SurgeStorage
         RETUNE_CONSTANT = 0,
         RETUNE_NOTE_ON_ONLY = 1
     } oddsoundRetuneMode = RETUNE_CONSTANT;
+
+    /*
+     * tuningPeriodSemitones returns the number of pitch units that correspond to one
+     * period of the current tuning. The meaning of "pitch units" depends on context:
+     * - In MTS mode: pitch is in semitone space; MTS_GetPeriodSemitones gives the period.
+     * - In RETUNE_ALL mode: pitch is in scale-note-index space; scale.count steps = one period.
+     * - In RETUNE_MIDI_ONLY mode: pitch is in semitone space; cents of last tone / 100 = one
+     * period.
+     * - Standard tuning: always 12 (one octave = 12 semitones).
+     */
+    float tuningPeriodSemitones() const;
 
     /*
      * If we tune at keyboard or with MTS, we don't reset the internal tuning table.
@@ -1650,9 +2085,11 @@ class alignas(16) SurgeStorage
         return res;
     }
 
-    Modulator::SmoothingMode smoothingMode = Modulator::SmoothingMode::LEGACY;
-    Modulator::SmoothingMode pitchSmoothingMode = Modulator::SmoothingMode::LEGACY;
+    Modulator::SmoothingMode smoothingMode = Modulator::SmoothingMode::FAST_LINE;
+    Modulator::SmoothingMode pitchSmoothingMode = Modulator::SmoothingMode::FAST_LINE;
+
     float mpePitchBendRange = -1.0f;
+    bool mpeTimbreIsUnipolar = false;
 
     std::atomic<int> otherscene_clients;
 
@@ -1666,6 +2103,13 @@ class alignas(16) SurgeStorage
 
     int subtypeMemory[n_scenes][n_filterunits_per_scene][sst::filters::num_filter_types];
     MonoPedalMode monoPedalMode = HOLD_ALL_NOTES;
+
+    /*
+     * Whether a patch change replays the notes which were being held into the new patch
+     * (#8438). Cached off the user default rather than read at load time, since the patch
+     * change decides this on the audio thread.
+     */
+    bool retriggerHeldNotesOnPatchChange = false;
 
   private:
     TiXmlDocument snapshotloader;
@@ -1681,7 +2125,16 @@ class alignas(16) SurgeStorage
         clipboard_modulation_global;
     Wavetable clipboard_wt[n_oscs];
     std::array<std::string, n_oscs> clipboard_wt_names;
+    std::array<std::string, n_oscs> clipboard_wavetable_script;
+    std::array<int, n_oscs> clipboard_wavetable_script_res_base;
+    std::array<int, n_oscs> clipboard_wavetable_script_nframes;
+    std::array<std::array<std::unique_ptr<Wavetable>, n_wt_snapshots>, n_oscs>
+        clipboard_wtSnapshots;
+
     char clipboard_modulator_names[n_lfos][max_lfo_indices][CUSTOM_CONTROLLER_LABEL_SIZE + 1];
+
+    bool clipboard_useSustainAsModulatorOnly = false;
+
     MonoVoicePriorityMode clipboard_primode = NOTE_ON_LATEST_RETRIGGER_HIGHEST;
     MonoVoiceEnvelopeMode clipboard_envmode = RESTART_FROM_ZERO;
 
@@ -1716,6 +2169,8 @@ class alignas(16) SurgeStorage
         std::uniform_real_distribution<float> pm1, z1;
         std::uniform_int_distribution<uint32_t> u32;
     } rngGen;
+
+    sst::basic_blocks::dsp::RNG noiseRng;
 
 #define DEBUG_RNG_THREADING 0
 #if DEBUG_RNG_THREADING
@@ -1784,6 +2239,17 @@ bool isValidUTF8(const std::string &testThis);
 std::string findReplaceSubstring(std::string &source, const std::string &from,
                                  const std::string &to);
 
+bool is_base64(unsigned char c);
+std::string base64_encode(unsigned char const *bytes_to_encode, unsigned int in_len);
+std::string base64_decode(std::string const &encoded_string);
+
+int getValueDisplayPrecision(SurgeStorage *storage);
+bool getValueDisplayIsHighPrecision(SurgeStorage *storage);
+
+// Fetch a resource bundled into the surge-common-binary CMakeRC archive.
+// Returns nullopt if the resource is missing. Never throws.
+std::optional<std::vector<char>> getSurgeCommonBinaryResource(const std::string &filename) noexcept;
+
 } // namespace Storage
 } // namespace Surge
 
@@ -1793,5 +2259,8 @@ std::string findReplaceSubstring(std::string &source, const std::string &from,
 ** See GitHub issue #469
 */
 #define TINYXML_SAFE_TO_ELEMENT(expr) ((expr) ? (expr)->ToElement() : NULL)
+
+/* SurgeXXL: the plugin's user data folder (Patches, Wavetables), set before a SurgeStorage is made */
+std::string &surgeXXLUserDataPath();
 
 #endif // SURGE_SRC_COMMON_SURGESTORAGE_H
