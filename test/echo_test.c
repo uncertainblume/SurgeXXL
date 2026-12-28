@@ -115,6 +115,37 @@ int main(int argc, char **argv) {
         CHECK(!moved, "%s moves when the same position is sent again (%d times)", kLong[k], moved);
     }
     fx[SILENT]->setP(fx[SILENT], find("mpe_only"), 0);
+
+    /* the BROWSE page through the wrapper, with the echo: the MPC turns the row's switch on a tap, and one row is lit after */
+    {
+        AEffect *e = fx[ECHO];
+        const char *const tapped[] = {"br_coll_4", "br_cat_2", "br_patch_2", "br_patch_1", "br_patch_1", "br_cat_1", "br_coll_6"};
+        static const struct { const char *stem; int rows; } kList[] = {{"br_coll", 8}, {"br_cat", 8}, {"br_patch", 16}};
+        settled();
+        for (unsigned k = 0; k < sizeof tapped / sizeof *tapped; k++) {
+            int i = find(tapped[k]);
+            char want[256] = "", got[256] = "";
+            e->d(e, 7, i, 0, want, 0);
+            float to = e->getP(e, i) > 0.5f ? 0 : 1;
+            e->setP(e, i, to);
+            settled();
+            CHECK(e->getP(e, i) > 0.5f, "%s (%s) is lit after a tap", tapped[k], want);
+            for (int l = 0; l < 3; l++) {
+                int lit = 0;
+                for (int r = 1; r <= kList[l].rows; r++) {
+                    char key[32];
+                    snprintf(key, sizeof key, "%s_%d", kList[l].stem, r);
+                    lit += e->getP(e, find(key)) > 0.5f;
+                }
+                CHECK(lit <= 1 && (l == 2 || lit == 1), "%s: %d rows lit after a tap on %s", kList[l].stem, lit, tapped[k]);
+            }
+            if (strstr(tapped[k], "patch")) {
+                e->d(e, 7, find("patch_name"), 0, got, 0);
+                CHECK(!strcmp(want, got), "a tap on %s loads it (%s)", want, got);
+            }
+        }
+        if (!fails) printf("ok   BROWSE rows: %d taps, each lights its row and no other, a patch loads\n", (int)(sizeof tapped / sizeof *tapped));
+    }
     for (int h = 0; h < HOSTS; h++) fx[h]->d(fx[h], 12, 0, 0, 0, 0), fx[h]->d(fx[h], 1, 0, 0, 0, 0);
     if (!fails) printf("ok   the MPC's echo changes nothing: %d entries of the PRESET menu, %d reports sent back, %d kept as a file name\n",
                        loads, echoes, files);

@@ -103,7 +103,7 @@ const char *const kPatchRenames[][2] = {
 };
 
 const float kSampleRate = 44100.0f;
-const char *const kVersion = "0.4.0";
+const char *const kVersion = "0.5.0";
 const uint64_t kGestureFrames = 15435;   // 0.35 s: trigger sets closer than this are one Q-Link turn
 const int kRemovedFx[] = {27, 31};       // Spring Reverb, Convolution (Surge's fx type numbers)
 const char *kSlotNames[n_fx_slots] = {"A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4",
@@ -440,6 +440,7 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       patchMpe[id] = mpeFolder(st.patch_category[st.patch_list[id].category].name);
     }
     makePresets();
+    makeBrowser();
   }
   int numPatches() { return (int)patchOrder.size(); }
   // The shipped library by file ("patches_factory/Leads/X.fxp"), which is what a project keeps of an untouched patch
@@ -514,6 +515,209 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     const char *root = cat >= st.firstUserCategory ? "USER" : (cat >= st.firstThirdPartyCategory ? "3RD PARTY" : "FACTORY");
     return std::string(root) + "  " + st.patch_category[cat].name;
   }
+  // ---- the BROWSE page ----
+  // Three lists: the collections (all patches, the MPE ones, the MPE controllers' own, the user's, the factory's, then the
+  // third-party authors), the folders of the chosen one, and the patches in the chosen folder by name. In "All" and "MPE"
+  // the folders are the kinds of sound (Basses, Pads ...) over all authors. What is slow is done here, once: choosing a
+  // list then only goes over the patches' numbers, as it happens under the audio thread's lock.
+  enum { BR_COLL, BR_CAT, BR_PATCH, BR_LISTS };
+  enum { COLL_ALL, COLL_MPE };
+  struct Collection {
+    std::string name;
+    std::vector<std::string> cats;            // its folders, in the order shown (entry 0: all of them)
+  };
+  std::vector<Collection> colls;
+  struct Place {                              // where a patch is: its own collection and folder; the folders of its kind
+    short coll, cat, all, mpe;
+  };
+  std::vector<Place> places;                  // by patch id
+  std::vector<int> nameOrder;                    // every patch id, by name
+  std::vector<int> shown;                     // the third list: patch ids
+  int brColl = 0, brCat = 0;
+  int brTop[BR_LISTS] = {};                   // each list's first row
+  int brSeen = 0;                             // the browse position the lists were last brought to
+  static std::string kindOf(const std::string &folder) {      // "Luna/Bass" -> "Basses"
+    static const char *const same[][2] = {{"Bass", "Basses"}, {"Ambiances", "Ambiance"}, {"Vox", "Voices"}, {"Vocals", "Voices"}};
+    std::string k = folder.substr(folder.rfind('/') + 1);
+    for (auto &a : same)
+      if (k == a[0]) return a[1];
+    return k;
+  }
+  static bool nameLess(const std::string &a, const std::string &b) {
+    int c = strcasecmp(a.c_str(), b.c_str());
+    return c ? c < 0 : a < b;
+  }
+  void makeBrowser() {
+    auto &st = synth->storage;
+    const int n = (int)st.patch_list.size();
+    std::vector<std::string> own(n), folder(n);
+    std::vector<std::string> authors;
+    for (int id = 0; id < n; ++id) {
+      int c = st.patch_list[id].category;
+      const std::string &path = st.patch_category[c].name;
+      if (c >= st.firstUserCategory) own[id] = "My patches", folder[id] = path;
+      else if (c < st.firstThirdPartyCategory) own[id] = "Factory", folder[id] = path;
+      else {
+        size_t s = path.find('/');
+        own[id] = path.substr(0, s);
+        folder[id] = s == std::string::npos ? path : path.substr(s + 1);
+        if (std::find(authors.begin(), authors.end(), own[id]) == authors.end()) authors.push_back(own[id]);
+      }
+    }
+    std::sort(authors.begin(), authors.end(), nameLess);
+    std::stable_partition(authors.begin(), authors.end(), [](const std::string &a) { return mpeFolder(a); });
+    colls.clear();
+    colls.push_back({"All patches", {}});
+    colls.push_back({"MPE patches", {}});
+    size_t k = 0;
+    for (; k < authors.size() && mpeFolder(authors[k]); ++k) colls.push_back({authors[k], {}});
+    colls.push_back({"My patches", {}});
+    colls.push_back({"Factory", {}});
+    for (; k < authors.size(); ++k) colls.push_back({authors[k], {}});
+    std::unordered_map<std::string, int> collOf;
+    for (int c = COLL_MPE + 1; c < (int)colls.size(); ++c) collOf[colls[c].name] = c;
+    auto put = [&](int c, const std::string &f) { colls[c].cats.push_back(f); };
+    for (int id = 0; id < n; ++id) {
+      put(collOf[own[id]], folder[id]);
+      put(COLL_ALL, kindOf(folder[id]));
+      if (patchMpe[id]) put(COLL_MPE, kindOf(folder[id]));
+    }
+    for (auto &c : colls) {
+      std::sort(c.cats.begin(), c.cats.end(), nameLess);
+      c.cats.erase(std::unique(c.cats.begin(), c.cats.end()), c.cats.end());
+      c.cats.insert(c.cats.begin(), "All folders");
+    }
+    colls[COLL_ALL].cats[0] = colls[COLL_MPE].cats[0] = "All kinds";
+    auto at = [&](int c, const std::string &f) {
+      auto &v = colls[c].cats;
+      return (short)(std::lower_bound(v.begin() + 1, v.end(), f, nameLess) - v.begin());
+    };
+    places.resize(n);
+    for (int id = 0; id < n; ++id) {
+      int c = collOf[own[id]];
+      std::string kind = kindOf(folder[id]);
+      places[id] = {(short)c, at(c, folder[id]), at(COLL_ALL, kind), patchMpe[id] ? at(COLL_MPE, kind) : (short)-1};
+    }
+    nameOrder.resize(n);
+    for (int id = 0; id < n; ++id) nameOrder[id] = id;
+    std::stable_sort(nameOrder.begin(), nameOrder.end(),
+                     [&](int a, int b) { return nameLess(st.patch_list[a].name, st.patch_list[b].name); });
+    posById.assign(n, -1);
+    for (int pos = 0; pos < numPatches(); ++pos) posById[patchOrder[pos]] = pos;
+    shown.reserve(n);
+    brOpen(clampi(brColl, 0, (int)colls.size() - 1), 0);
+  }
+  std::vector<int> posById;                   // patch id -> place in the browse list (patchOrder)
+  static constexpr int kBr[BR_LISTS] = {8, 8, 16};            // rows (tools/gen_params.py BROWSE_ROWS)
+  int brCount(int list) {
+    return list == BR_COLL ? (int)colls.size() : list == BR_CAT ? (int)colls[brColl].cats.size() : (int)shown.size();
+  }
+  bool brHas(int id) {                        // is this patch in the third list?
+    const Place &p = places[id];
+    int cat = brColl == COLL_ALL ? p.all : brColl == COLL_MPE ? p.mpe : p.coll == brColl ? p.cat : -1;
+    return cat >= 0 && (!brCat || cat == brCat);
+  }
+  void brOpen(int coll, int cat) {            // a collection and a folder of it: the patches in it, from the top
+    brColl = coll;
+    brCat = clampi(cat, 0, (int)colls[coll].cats.size() - 1);
+    shown.clear();
+    for (int id : nameOrder)
+      if (brHas(id)) shown.push_back(id);
+    brTop[BR_PATCH] = 0;
+    brTop[BR_CAT] = brCat / kBr[BR_CAT] * kBr[BR_CAT];
+    brTop[BR_COLL] = brColl / kBr[BR_COLL] * kBr[BR_COLL];
+  }
+  int brChosen(int list) {                    // the lit entry; -1: none
+    if (list == BR_COLL) return brColl;
+    if (list == BR_CAT) return brCat;
+    int id = patchAt(browse);
+    if (id < 0 || !brHas(id)) return -1;
+    return (int)(std::find(shown.begin(), shown.end(), id) - shown.begin());
+  }
+  bool brLit(int list, int at) {              // the same for one entry, quickly: asked for every row 100 times a second
+    if (list != BR_PATCH) return at == brChosen(list);
+    return at < (int)shown.size() && shown[at] == patchAt(browse);
+  }
+  void brFollow() {                           // another patch was chosen elsewhere (PATCH page, a project): show it
+    if (brSeen == browse) return;
+    brSeen = browse;
+    int id = patchAt(browse);
+    if (id < 0) return;
+    if (!brHas(id)) brOpen(places[id].coll, places[id].cat);
+    brTop[BR_PATCH] = brChosen(BR_PATCH) / kBr[BR_PATCH] * kBr[BR_PATCH];
+  }
+  void brChoose(int list, int at, bool tapped) {
+    if (at < 0 || at >= brCount(list)) return;
+    if (list == BR_COLL) {
+      if (at != brColl) {
+        int top = brTop[BR_COLL];
+        brOpen(at, 0);
+        if (tapped) brTop[BR_COLL] = top;     // the page under the finger stays
+      }
+    } else if (list == BR_CAT) {
+      if (at != brCat) {
+        int c = brTop[BR_COLL], top = brTop[BR_CAT];
+        brOpen(brColl, at);
+        brTop[BR_COLL] = c;
+        if (tapped) brTop[BR_CAT] = top;
+      }
+    } else {
+      browse = brSeen = posById[shown[at]];
+      brTop[BR_PATCH] = at / kBr[BR_PATCH] * kBr[BR_PATCH];
+      browsed();
+      if (tapped && autoload) autoloadAt = std::max<uint64_t>(1, frames);        // a tap is a choice made: no waiting for it to settle
+    }
+    bump();
+  }
+  // a BROWSE key: which list, and which row (0 on), or one of these
+  enum { BR_KNOB = -1, BR_PREV = -2, BR_NEXT = -3, BR_PAGE = -4 };
+  static int brKey(int i, int &row) {
+    static const int first[BR_LISTS] = {P_BR_COLL_PREV, P_BR_CAT_PREV, P_BR_PATCH_PREV};
+    if (i >= P_BR_COLL && i <= P_BR_PATCH) return row = BR_KNOB, i - P_BR_COLL;
+    for (int l = 0; l < BR_LISTS; ++l) {
+      int k = i - first[l];
+      if (k < 0 || k >= 3 + kBr[l]) continue;
+      row = k == 0 ? (int)BR_PREV : k == 1 ? (int)BR_NEXT : k == 2 ? (int)BR_PAGE : k - 3;
+      return l;
+    }
+    return -1;
+  }
+  void brSet(int list, int row, float v) {
+    brFollow();
+    if (row == BR_KNOB) {
+      brChoose(list, clampi((int)lroundf(v), 0, std::max(0, brCount(list) - 1)), false);
+    } else if (row >= 0) {
+      // a tap turns the row's switch: on, or off on the row that is lit, which the wrapper lights again. On a patch that is
+      // a way to load it (again). A host that repeats a value sends what the row has.
+      int at = brTop[list] + row;
+      bool lit = brLit(list, at);
+      if ((v >= 0.5f) != lit) brChoose(list, at, true);
+    }
+  }
+  void brTurn(int list, int dir) {            // a page on or back
+    brFollow();
+    int to = brTop[list] + dir * kBr[list];
+    if (to < 0 || to >= brCount(list)) return;
+    brTop[list] = to;
+    bump();
+  }
+  int brGet(int list, int row, bool on, bool disp, char *buf, int len) {
+    brFollow();
+    const int n = brCount(list);
+    if (on) return snprintf(buf, len, "%d", brLit(list, brTop[list] + row) ? 1 : 0);
+    const int at = row >= 0 ? brTop[list] + row : row == BR_KNOB ? brChosen(list) : 0;
+    if (row == BR_PAGE) {
+      int pages = std::max(1, (n + kBr[list] - 1) / kBr[list]), page = brTop[list] / kBr[list] + 1;
+      if (list != BR_PATCH) return snprintf(buf, len, "%d / %d", page, pages);
+      return snprintf(buf, len, "%d patch%s    page %d / %d", n, n == 1 ? "" : "es", page, pages);
+    }
+    if (row == BR_PREV || row == BR_NEXT) return snprintf(buf, len, "0");
+    if (row == BR_KNOB && !disp) return snprintf(buf, len, "%d", std::max(0, at));
+    if (at < 0 || at >= n) return put(buf, len, row == BR_KNOB ? "-" : row == 0 ? "(no patches yet)" : " ");
+    return put(buf, len, list == BR_COLL ? colls[at].name : list == BR_CAT ? colls[brColl].cats[at]
+                                                                          : synth->storage.patch_list[shown[at]].name);
+  }
+
   void loadBrowsed() {
     int id = patchAt(browse);
     if (id < 0 || loading) return;
@@ -619,6 +823,7 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     auto &st = synth->storage;
     for (int pos = 0; pos < numPatches(); ++pos)
       if (st.patch_list[patchAt(pos)].path.generic_string() == loadedPath) browse = pos;
+    brSeen = -1;                               // the BROWSE page's lists are new: show the patch in them
     bump();
   }
 
@@ -1165,6 +1370,8 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       case P_PANIC: case P_MOD_LEARN: case P_MOD_CLEAR:
       case P_FXPRE_PREV: case P_FXPRE_NEXT: case P_LFOPRE_PREV: case P_LFOPRE_NEXT: case P_LFOPRE_CAT_PREV:
       case P_LFOPRE_CAT_NEXT: case P_OPT_PREV: case P_OPT_NEXT: case P_OPT_MODE_PREV: case P_OPT_MODE_NEXT:
+      case P_BR_COLL_PREV: case P_BR_COLL_NEXT: case P_BR_CAT_PREV: case P_BR_CAT_NEXT: case P_BR_PATCH_PREV:
+      case P_BR_PATCH_NEXT:
         return true;
       default:
         return false;
@@ -1212,6 +1419,12 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
         if (optModes(optParam, m)) optSetMode(optModeAt(optParam, m) + (i == P_OPT_MODE_NEXT ? 1 : -1));
         break;
       }
+      case P_BR_COLL_PREV: brTurn(BR_COLL, -1); break;
+      case P_BR_COLL_NEXT: brTurn(BR_COLL, 1); break;
+      case P_BR_CAT_PREV: brTurn(BR_CAT, -1); break;
+      case P_BR_CAT_NEXT: brTurn(BR_CAT, 1); break;
+      case P_BR_PATCH_PREV: brTurn(BR_PATCH, -1); break;
+      case P_BR_PATCH_NEXT: brTurn(BR_PATCH, 1); break;
       case P_MOD_LEARN: learn = !learn; modMsg = learn ? "Touch a control to modulate" : ""; bump(); break;
       case P_MOD_CLEAR: {
         ModSlot m;
@@ -1258,14 +1471,14 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       volatile int *z = nullptr;
       *z = 1;
     }
-    const bool mpeKey = !strncmp(key, "mpe", 3);
+    const bool mpeKey = !strncmp(key, "mpe", 3), brKeys = !strncmp(key, "br_", 3);
     finishLoad(false);
-    if (loading && !mpeKey) return;            // the load owns the synth (a Q-Link moved meanwhile is dropped)
+    if (loading && !mpeKey && !brKeys) return;            // the load owns the synth (a Q-Link moved meanwhile is dropped)
     {   // everything but these can change the patch (the state's patch part must then be built again)
       static const char *const kUiOnly[] = {"osc_sel", "lfo_sel", "fx_sel", "mod_slot", "patch", "patch_prev",
                                             "patch_next", "cat_prev", "cat_next", "autoload", "hold_notes", "opt_prev",
                                             "opt_next", "preset", "panic", "display_rev"};
-      bool ui = mpeKey;
+      bool ui = mpeKey || brKeys;                // (the BROWSE page only chooses; the load that follows says so itself)
       for (const char *u : kUiOnly) ui = ui || !strcmp(key, u);
       if (!ui) touched();
     }
@@ -1302,6 +1515,8 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       if (k.bind != B_CONT) bump();     // types, modes and the scene change what the pages show
       return;
     }
+    int row, list = brKey(i, row);
+    if (list >= 0 && row != BR_PREV && row != BR_NEXT) return brSet(list, row, v);
     switch (i) {
       case P_OSC_SEL: osc = clampi((int)lroundf(v), 0, n_oscs - 1); bump(); break;
       case P_LFO_SEL: lfo = clampi((int)lroundf(v), 0, 5); bump(); break;
@@ -1413,6 +1628,18 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       }
     }
     finishLoad(false);
+    if (!strncmp(key, "br_", 3)) {              // the BROWSE page: also while a patch loads (the lists are not the synth's)
+      char k[32];
+      snprintf(k, sizeof k, "%s", key);
+      size_t n = strlen(k);
+      bool on = n > 3 && !strcmp(k + n - 3, "_on"), disp = n > 8 && !strcmp(k + n - 8, "_display");
+      if (on) k[n - 3] = 0;
+      if (disp) k[n - 8] = 0;
+      auto it = keyIndex().find(k);
+      int row, list = it == keyIndex().end() ? -1 : brKey(it->second, row);
+      if (list < 0 || (on && row < 0)) return 0;                // only a row is a switch
+      return brGet(list, row, on, disp, buf, len);
+    }
     if (loading) {                             // the last answers, until the load is done
       if (!strncmp(key, "patch_name", 10)) return put(buf, len, "Loading...");
       if (!strncmp(key, "mpe", 3) && strncmp(key, "mpe_status", 10)) return getNow(key, buf, len);   // the plugin's own
@@ -1757,6 +1984,10 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     snprintf(tail, sizeof tail, " PRG %d AL %d MPE %d %d GL %.9g %d SET %d %d %d %d %d %d %d %d %d %d", prog,
              autoload ? 1 : 0, mpe ? 1 : 0, mpeRange(), patch().volume.val.f, patch().fx_bypass.val.i, mpeLock, mpeZone,
              mpeChannels, mpePerfLock, mpePress, mpeSlide, mpeUni, mpeOnly, holdNotes, numPatches());
+    // BR (0.5.0): what the BROWSE page shows: collection, folder, each list's first row
+    brFollow();
+    size_t tn = strlen(tail);
+    snprintf(tail + tn, sizeof tail - tn, " BR %d %d %d %d %d", brColl, brCat, brTop[0], brTop[1], brTop[2]);
     std::string s = std::string(head) + stateBody + tail;
     if (optParam) s += std::string(" OPT ") + optParam->get_storage_name();
     // the device's own numbers, in surgexxl.log, for what a save costs the audio
@@ -1845,6 +2076,16 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     loadedName = patch().name;
     // the browse position: as saved in the same list; else (the library has grown, or the user's folder) the patch itself
     browse = listSize == numPatches() ? clampi(b, 0, std::max(0, numPatches() - 1)) : std::max(0, posOf(refId >= 0 ? refId : idByName()));
+    brSeen = -1;                                     // the BROWSE page: as saved in the same list, else where the patch is
+    size_t bp = tail.rfind(" BR ");
+    int bv[5];
+    if (listSize == numPatches() && bp != std::string::npos &&
+        sscanf(tail.c_str() + bp, " BR %d %d %d %d %d", &bv[0], &bv[1], &bv[2], &bv[3], &bv[4]) == 5 && bv[0] >= 0 &&
+        bv[0] < (int)colls.size()) {
+      brOpen(bv[0], bv[1]);
+      for (int l = 0; l < BR_LISTS; ++l) brTop[l] = clampi(bv[2 + l], 0, std::max(0, brCount(l) - 1)) / kBr[l] * kBr[l];
+      brSeen = browse;
+    }
     if (haveGl) {
       patch().volume.val.f = clampf(glVol, patch().volume.val_min.f, patch().volume.val_max.f);
       patch().fx_bypass.val.i = clampi(glByp, 0, 3);

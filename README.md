@@ -58,15 +58,12 @@ Both libraries pass the project's own tests under an emulator, and the package p
 | Runs on | MPC OS **3.10.1 or later**. 64-bit: MPC Live III, MPC XL. 32-bit: MPC X, X SE, Live, Live II, One, One+, Key 61, Key 37, Force |
 | Package | `L'Cronx - VST - SurgeXXL/`, about 525 MB unpacked (Surge's whole patch and wavetable library is inside) |
 | Engine | Surge XT 1.4.1 with 3563 patches and 931 wavetables (up to 0.3.6: Surge XT 1.3.4) |
-| Tested on a device | **0.4.0: not yet, on any.** Before it: 0.3.0 loaded and played with MPE on one MPC Live III; the original 0.2.0 on an Akai Force (firmware 3.9.1, community loader) |
+| Tested on a device | **0.5.0 and 0.4.0: not yet, on any.** Before them: 0.3.0 loaded and played with MPE on one MPC Live III; the original 0.2.0 on an Akai Force (firmware 3.9.1, community loader) |
 
 ## Known problems
 
-- **Browsing patches is still limited.** The MPC's own preset list has 819 patches: every MPE patch Surge comes with (217)
-  and its factory patches (see [Presets](#presets)). The other 2,744 (Surge's third-party collections, its templates and
-  tutorials) are reachable only on the PATCH page (the last tab): `<` and `>` step one patch at a time, `CAT` goes to
-  the next or previous folder, and the PATCH Q-Link turns through the list. There is no list view and no search. Presets
-  in the MPC's list cannot be starred as favorites; see [Presets](#presets).
+- **No search, and no favorites.** Since 0.5.0 the BROWSE page has every patch in its folder, but you cannot type a name, and
+  presets in the MPC's own list (819 of the 3563) cannot be starred as favorites; see [Presets](#presets).
 - **MPE has had one first test on hardware**, with 0.3.0, and it worked there: per-note bends and polyphonic aftertouch
   came through on an MPC Live III with a LinnStrument. Audio glitches were heard, and nothing else about it has been
   checked on a device. How the MPC sets a plugin's MPE up by itself (new in 0.4.0) is built to Akai's description and
@@ -110,13 +107,35 @@ Updating or removing the plugin never touches it.
 
 ## What this fork changed
 
-Nine versions so far. **0.2.0** (`sdk-v0.2.0`) is the original instrument, repackaged for the SDK with a 64-bit
+Ten versions so far. **0.2.0** (`sdk-v0.2.0`) is the original instrument, repackaged for the SDK with a 64-bit
 build and two crash fixes, and nothing else. **0.3.0** adds MPE. **0.3.1** puts the LinnStrument MPE patches in the
 MPC's preset list. **0.3.2** puts Surge's factory patches there too and adds Auto Load. **0.3.3** makes the project save much lighter
 (the MPC's autosave) and adds a benchmark to run on the MPC. **0.3.4** tries to recover from hanging notes and logs
 what the MPC does to the plugin, so that the cause can be found. **0.3.5** fixes the first save after a project loads
 (measured on a Live III) and improves the benchmark. **0.3.6** makes notes that come without pressure (the MPC's pads) audible on the MPE patches. **0.4.0** moves
-to Surge XT 1.4.1 and to version 1.2 of Akai's SDK.
+to Surge XT 1.4.1 and to version 1.2 of Akai's SDK. **0.5.0** adds a page to browse the patches by folder.
+
+### 0.5.0: BROWSE, the patches by folder
+
+Built and tested offline; not yet tried on an MPC.
+
+![The BROWSE page](docs/img/browse.png)
+
+Press **BROWSE** on the PATCH page (or press the PATCH tab again until it shows). Three lists stand side by side, and you tap
+your way from left to right:
+
+1. **COLLECTION**: all patches, all MPE patches, the Exquis and the LinnStrument ones, your own (**My patches**, what SAVE keeps and
+   what you put in `SurgeXXL/Patches`), Surge's factory patches, and each of the 35 other authors.
+2. **FOLDER**: the folders of that collection. In *All patches* and *MPE patches* these are the kinds of sound over all authors:
+   every bass, every pad, every lead.
+3. **PATCHES**: what is in the folder, by name, 16 at a time. **Tap one and it loads.** With **Auto Load** off, a tap only
+   chooses it and LOAD loads it. Tapping the lit one again brings back the patch as it was made.
+
+`<` and `>` under a list turn its pages. The knob under each list (Q-Links 1, 2 and 3) goes through it one by one, so you can
+stay in a folder and turn through its patches while you play. All 3563 patches are there. The page follows a patch chosen
+elsewhere, and a project remembers where you were.
+
+The MPC's own preset list is as it was.
 
 ### 0.4.0: Surge XT 1.4.1, and every MPE patch in the MPC's list
 
@@ -139,7 +158,7 @@ Built and tested offline; not yet tried on an MPC.
    feedback types and so on).
 6. **Surge's effect and LFO presets**: 295 for the effects, on the FX page, and 128 for the LFOs, on ENV / LFO. These
    include Surge's formula and MSEG shapes, which could not be reached before except through a patch.
-7. **Better browsing on the PATCH page.** `CAT` now goes from folder to folder. (Until now the list was one alphabet over all
+7. **Easier stepping on the PATCH page.** `CAT` now goes from folder to folder. (Until now the list was one alphabet over all
    folders, so `CAT` went to the next patch in most cases.) **MPE PATCHES ONLY** makes the buttons and the knob stop at MPE
    patches only. **HELD NOTES STAY ON LOAD** carries the notes you hold over into the next patch.
 8. **A tile and an icon** for the MPC's Sounds mode and Track Edit button. Text is at least as large as Akai's SDK asks for,
@@ -461,10 +480,10 @@ Bass Guitar
 - New patches are at the end, not sorted in, because a project remembers its preset by its place in the list.
 - Names are cut at 23 characters, the plugin format's limit, so "Vintage Demonic Brass Ensemble" reads
   "Vintage Demonic Brass E".
-- The other 2,744 patches (Surge's third-party collections, its templates and tutorials) are on the PATCH page, with Auto
-  Load.
+- The other 2,744 patches (Surge's third-party collections, its templates and tutorials) are on the BROWSE page, which has
+  every patch in its folder (see [0.5.0](#050-browse-the-patches-by-folder)).
 
-### Why there are no real folders, and no favorites
+### Why the MPC's list has no real folders, and no favorites
 
 - **A plugin can only hand the MPC one flat, numbered list of program names.** The folders you see on the MPC's own
   instruments belong to Akai's own preset system. The headings are the nearest thing to folders that a flat list
@@ -476,7 +495,7 @@ Bass Guitar
 - **There is a route to real folders now, and it is not taken yet.** Version 1.2 of Akai's SDK describes preset files
   (`.xpl`), which the MPC shows in folders and which, being files, could be favorites. But it says a plugin may have either a
   built-in list or preset files, **never both**, so the files would replace the list above. The list has been used on
-  a device and a project remembers its place in it, so this version keeps it; trying the files comes after that.
+  a device and a project remembers its place in it, so this version keeps it, and has its folders on the BROWSE page.
 - **The 1024 limit is not the MPC's.** It is a cap in the wrapper this plugin is built on. The list of 860 (patches and
   headings) is within it. Whether the MPC's selector scrolls a list that long comfortably is something to find out on a
   device.
@@ -593,7 +612,7 @@ What follows is L'Cronx's documentation of SurgeXXL, kept as written apart from 
 
 ## The pages
 
-MPC shows eight tabs; two more pages open from a button (OPTIONS on MOD, MPE SETUP on PATCH). Most pages show **the edited scene** (A or B: the SCENE buttons on MOD and PATCH, Surge's own
+MPC shows eight tabs; three more pages open from a button (OPTIONS on MOD, BROWSE and MPE SETUP on PATCH). Most pages show **the edited scene** (A or B: the SCENE buttons on MOD and PATCH, Surge's own
 "Active Scene") and, where there are several, **the selected** oscillator, LFO or FX slot: pick one and every control
 shows that one.
 
@@ -607,7 +626,8 @@ shows that one.
 | MOD | The scene's modulation routings: ROUTING (turn through them; past the last one: NEW), SOURCE, TARGET (LEARN, then touch or turn any control on any page), DEPTH, CLEAR; OPTIONS opens the next page |
 | OPTIONS | Surge's right-click menus, for the control you moved last on any page (`<` `>` step through all that have options): four switches (tempo sync, extended range, absolute, on / off, named as Surge names them for that control) and its MODE (deform type, filter feedback type and so on) |
 | FX | The 16 slots (A and B inserts, sends, globals 1-4); the selected slot's type, its twelve parameters (named for the type), On; Surge's presets for that type (`<` `>`); the scene's four send levels and the four returns; FX Chain bypass |
-| PATCH | The patch browser (`<` `>`, `CAT` for the folder before / after, PATCH on a Q-Link), LOAD, SAVE, Auto Load, the loaded patch's name; the 8 macros with the patch's own names; MPE (Off / On), its Bend Range, MPE SETUP, MPE PATCHES ONLY, HELD NOTES STAY ON LOAD and the MPE status line; Scene A/B, Scene Mode, Play Mode, Poly Limit, Portamento, Bend Up / Down, Split Point, Volume, PANIC. The MPC's own preset selector lists the MPE and factory patches |
+| PATCH | BROWSE; stepping (`<` `>`, `CAT` for the folder before / after, PATCH on a Q-Link), LOAD, SAVE, Auto Load, the loaded patch's name; the 8 macros with the patch's own names; MPE (Off / On), its Bend Range, MPE SETUP, MPE PATCHES ONLY, HELD NOTES STAY ON LOAD and the MPE status line; Scene A/B, Scene Mode, Play Mode, Poly Limit, Portamento, Bend Up / Down, Split Point, Volume, PANIC. The MPC's own preset selector lists the MPE and factory patches |
+| BROWSE | Opened by BROWSE on PATCH: collections, folders and patches as three lists to tap; LOAD, Auto Load |
 | MPE | Opened by MPE SETUP: MPE On, Zone, Channels, Bend Range, Press, Slide, how Slide moves, and the two Param Locks; see [MPE](#mpe) |
 
 The other six voice LFOs and scene LFOs (Surge's 4-6) still run as the patches use them; the pages show 1-3 of each

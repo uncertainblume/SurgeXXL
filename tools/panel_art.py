@@ -53,6 +53,7 @@ VALUE_SIZE = 22
 ALIGN = {"left": "left verticallyCentred", "center": "horizontallyCentred verticallyCentred",
          "right": "right verticallyCentred"}      # the flags the MPC knows (docs/ui-reference.md)
 LCD_FILL = (0x12, 0x12, 0x12)
+ROW_OFF, ROW_ON = (0x1c, 0x1c, 0x1c), (0x8a, 0x4c, 0x08)     # a list's rows (white lettering on both)
 ROGAN_SWEEP = 0.83 * math.pi
 WT_PICTURES = os.environ.get("SXXL_WT_PICTURES", "1") != "0"
 
@@ -601,6 +602,14 @@ def build_page(sk, t):
                                          sk.save(on, "sx_%d_%s_on.png" % (t, c["key"]))), (c["x"], c["y"], c["w"], c["h"]))
         elif k == "readout":
             placed[c["key"]] = ("readout", c)
+        elif k == "row":
+            names = []
+            for state, fill, edge in (("off", ROW_OFF, (0x3a, 0x3a, 0x3a)), ("on", ROW_ON, ORANGE)):
+                img = Image.new("RGBA", (c["w"] * SS, c["h"] * SS), BG + (255,))
+                ImageDraw.Draw(img).rounded_rectangle((SS, SS, (c["w"] - 1) * SS, (c["h"] - 1) * SS), radius=4 * SS,
+                                                      fill=fill, outline=edge, width=(1 if state == "off" else 3) * SS)
+                names.append(sk.save(down(img, c["w"], c["h"]), "sx_row_%dx%d_%s.png" % (c["w"], c["h"], state)))
+            placed[c["key"]] = ("row", c, names)
         elif k == "popup":
             placed[c["key"]] = ("popup", c)
         elif k == "picture":
@@ -703,6 +712,31 @@ def build_page(sk, t):
                     sk.new_defs.append(rdef)
                     sk.defs[rdef["key"]] = rdef
                 child["componentData"]["type"] = rdef["key"]
+                child["bounds"]["bounds"] = bstr(c["x"], c["y"], c["w"], c["h"])
+                out.append(child)
+            elif pl[0] == "row":
+                _, c, names = pl
+                rkey = "sx_%d_row_%dx%d" % (t, c["w"], c["h"])
+                if rkey not in sk.defs:
+                    rdef = copy.deepcopy(sk.defs[ctype])
+                    rdef["key"] = rkey
+                    btn = find_sub(rdef, "Button")
+                    btn["componentData"]["data"]["offImage"], btn["componentData"]["data"]["onImage"] = names
+                    lab = find_sub(rdef, "Label")
+                    ts = lab["componentData"]["data"]["textStyle"]
+                    ts["font"]["height"], ts["colour"] = float(c["size"]), "ffffffff"
+                    sub_bounds(lab, 12, 0, c["w"] - 20, c["h"])
+                    # a text takes the taps on it: an invisible button over both gets them, and is what toggles (MPC plugin
+                    # SDK, docs/ui-reference.md "Buttons with captions")
+                    hit = copy.deepcopy(btn)
+                    hit["componentData"]["name"] = "Tap"
+                    hit["componentData"]["data"]["onImage"] = hit["componentData"]["data"]["offImage"] = \
+                        sk.save(Image.new("RGBA", (8, 8), (0, 0, 0, 0)), "hit_area.png")
+                    rdef["value"]["componentsData"].append(hit)
+                    rdef["value"]["actions"] = [a for a in rdef["value"]["actions"] if a["onAction"] != "Mouse Down"]
+                    sk.new_defs.append(rdef)
+                    sk.defs[rkey] = rdef
+                child["componentData"]["type"] = rkey
                 child["bounds"]["bounds"] = bstr(c["x"], c["y"], c["w"], c["h"])
                 out.append(child)
             elif pl[0] == "popup":

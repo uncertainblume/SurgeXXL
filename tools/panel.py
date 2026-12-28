@@ -14,8 +14,8 @@ the descriptions here. Coordinates are page pixels (x 0..1280, y 0..628); layout
 Q-Links come from qlinks.json, the file the SurgeXXL Q-Link Map saves (format "qlink-map 1", as BAZZLINE's): per page,
 knob n = Q-Link page (n-1)//8 + 1, knob (n-1)%8 + 1. A page missing from it gets the default order (DEFAULT_QLINKS).
 
-The MPC has eight function keys, one per page. Two more pages share a key with another one (SUB_OF): MPE with PATCH and
-OPTIONS with MOD, as Akai's own MPE pages do (MPC plugin SDK, docs/ui-guide.md): a button on the page opens them (goto),
+The MPC has eight function keys, one per page. Three more pages share a key with another one (SUB_OF): BROWSE and MPE with
+PATCH, OPTIONS with MOD, as Akai's own MPE pages do (MPC plugin SDK, docs/ui-guide.md): a button on the page opens them (goto),
 as does pressing the key again, and their BACK button returns. The newer pages follow the SDK's sizes (docs/ui-design.md):
 touch targets of at least 48 px, lettering from 22 px where the page has room.
 """
@@ -29,9 +29,9 @@ W, H = 1280, 628
 BG = (0x28, 0x28, 0x28)
 QLINK_FILE = os.path.join(ROOT, "qlinks.json")
 
-TABS = ["OSC", "MIXER", "FILTER", "ENV / LFO", "STEP SEQ", "MOD", "FX", "PATCH", "MPE", "OPTIONS"]
-PAGE_IDS = ["osc", "mixer", "filter", "envlfo", "stepseq", "mod", "fx", "patch", "mpe", "options"]
-SUB_OF = {8: 7, 9: 5}       # page -> the page whose function key it shares
+TABS = ["OSC", "MIXER", "FILTER", "ENV / LFO", "STEP SEQ", "MOD", "FX", "PATCH", "MPE", "OPTIONS", "BROWSE"]
+PAGE_IDS = ["osc", "mixer", "filter", "envlfo", "stepseq", "mod", "fx", "patch", "mpe", "options", "browse"]
+SUB_OF = {10: 7, 8: 7, 9: 5}       # page -> the page whose function key it shares
 
 PARAMS = json.load(open(os.path.join(ROOT, "params.json")))["params"]
 P = {p["key"]: p for p in PARAMS}
@@ -54,6 +54,7 @@ def options(key):
 #   button  a trigger: x, y, w, h, text, style (dark / orange / red)
 #   popup   a field that opens the option list (mpc-vst-plugins popup): x, y, w, h
 #   readout live text: x, y, w, h, size, colour, align
+#   row     one row of a list (a text the MPC shows, lit while chosen, turned by a tap): x, y, w, h, size, first
 #   goto    a button that opens a page of the same function key (no parameter): x, y, w, h, text, page, style
 C = []
 
@@ -90,6 +91,12 @@ def button(tab, key, x, y, w, h, text, style="dark", fs=16):
 
 def readout(tab, key, x, y, w, h, size=20, colour="fb9013", align="left"):
     return add(tab, "readout", key, x=x, y=y, w=w, h=h, size=size, colour=colour, align=align)
+
+
+def rows(tab, key, x, y, w, h, cols, n, gap=4, size=24):
+    """a list of n rows a column, down each column first (key_1, key_2 ...)"""
+    for i in range(cols * n):
+        add(tab, "row", "%s_%d" % (key, i + 1), x=x + i // n * (w + gap), y=y + i % n * (h + gap), w=w, h=h, size=size)
 
 
 def popup(tab, key, x, y, w, h):
@@ -322,9 +329,10 @@ seg(T, "fx_bypass", grid(500, 562, 180, 40, 4, 4, gx=6), fs=14)
 T = 7
 frame(T, 12, 26, 760, 590, "PATCH")
 frame(T, 788, 26, 480, 590, "VOICE")
-lcd(T, 30, 54, 724, 100)
-readout(T, "patch_browse", 44, 60, 696, 56, size=40)
-readout(T, "patch_cat", 44, 116, 696, 30, size=24, colour="c97a1c")
+lcd(T, 30, 54, 556, 100)
+readout(T, "patch_browse", 44, 60, 530, 56, size=36)
+readout(T, "patch_cat", 44, 116, 530, 30, size=24, colour="c97a1c")
+goto(T, 10, 598, 54, 156, 100, "BROWSE", style="orange", fs=34)
 button(T, "patch_prev", 30, 161, 64, 50, "<", fs=20)
 button(T, "patch_next", 100, 161, 64, 50, ">", fs=20)
 button(T, "cat_prev", 176, 161, 110, 50, "< CAT", fs=15)
@@ -421,6 +429,32 @@ readout(T, "opt_mode_title", 232, 514, 700, 28, size=24, colour="c97a1c")
 readout(T, "opt_mode_name", 232, 540, 814, 48, size=38)
 knob(T, "opt_mode", 1160, 538, 76, "", vw=130, value_size=30)
 
+# --------------------------------------------------------------------------------------------------------- 10 BROWSE
+# Three lists: a collection, a folder in it, the patches in that. A tap on a row chooses it; a tap on a patch loads it
+# (with Auto Load off, LOAD does). The knobs choose too, so that the Q-Links and the data wheel do.
+T = 10
+goto(T, 7, 12, 8, 150, 56, "< BACK", fs=22)
+lcd(T, 176, 8, 826, 56)
+readout(T, "patch_browse", 190, 10, 500, 52, size=32)
+readout(T, "patch_cat", 696, 10, 294, 52, size=22, colour="c97a1c", align="right")
+button(T, "patch_load", 1014, 8, 104, 56, "LOAD", style="orange", fs=22)
+add(T, "lit", "autoload", x=1134, y=12, size=48)
+text(T, 1190, 16, 80, "AUTO", 18, align="left")
+text(T, 1190, 38, 80, "LOAD", 18, align="left")
+for key, title, x, w, cols, rw in (("br_coll", "COLLECTION", 12, 290, 1, 270), ("br_cat", "FOLDER", 314, 250, 1, 230),
+                                   ("br_patch", "PATCHES", 576, 692, 2, 334)):
+    frame(T, x, 96, w, 524, title)
+    rows(T, key, x + 10, 120, rw, 48, cols, 8)
+    bw = 140 if cols > 1 else 70 if w > 270 else 58
+    button(T, key + "_prev", x + 10, 552, bw, 56, "<", fs=28)
+    button(T, key + "_next", x + w - 10 - bw, 552, bw, 56, ">", fs=28)
+    if cols == 1:
+        knob(T, key, x + 10 + bw + 32, 580, 48, "", value=False)
+        readout(T, key + "_page", x + 10 + bw + 58, 556, w - 20 - 2 * bw - 60, 48, size=22, colour="ffffff", align="center")
+    else:
+        knob(T, key, x + 10 + bw + 40, 580, 48, "", value=False)
+        readout(T, key + "_page", x + 10 + bw + 72, 556, w - 20 - 2 * bw - 80, 48, size=24, colour="ffffff", align="center")
+
 # ---------------------------------------------------------------------------------------------------------- Q-Links
 # The first order of each page's knobs (8 per Q-Link page); qlinks.json (the Q-Link Map) replaces it. "-": empty knob.
 DEFAULT_QLINKS = {
@@ -447,6 +481,7 @@ DEFAULT_QLINKS = {
     # knob column 1 as on the MPC's own MPE pages, then Press and Slide
     "mpe": ["mpe", "mpe_zone", "mpe_channels", "mpe_bend", "mpe_press_on", "mpe_slide_on", "mpe_timbre"],
     "options": ["opt_mode", "opt_sync", "opt_range", "opt_abs", "opt_on"],
+    "browse": ["br_coll", "br_cat", "br_patch"],
 }
 
 
@@ -478,7 +513,7 @@ def controls(tab):
 
 def qlink_order(tab):
     """the page's knob order (keys, "-" for an empty knob): qlinks.json, else the default"""
-    allowed = set(c["key"] for c in controls(tab) if c["kind"] not in ("readout", "picture", "button"))
+    allowed = set(c["key"] for c in controls(tab) if c["kind"] not in ("readout", "picture", "button", "row"))
     if os.path.exists(QLINK_FILE):
         data = json.load(open(QLINK_FILE))
         pg = data.get("pages", {}).get(PAGE_IDS[tab])
@@ -540,7 +575,7 @@ def touch_box(c):
         return (c["x"], c["y"], int(14 * c["k"]), int(20.64 * c["k"]))
     if k == "lit":
         return (c["x"], c["y"], c["size"], c["size"])
-    if k in ("button", "popup", "readout", "picture"):
+    if k in ("button", "popup", "readout", "picture", "row"):
         return (c["x"], c["y"], c["w"], c["h"])
     raise SystemExit("touch_box: %s" % k)
 
@@ -582,6 +617,14 @@ def layout_lines():
                 L.append('button cx=%d cy=%d label="%s" key=%s' % (cx, cy, c["text"], c["key"]))
             elif k == "popup":
                 L.append('popup cx=%d cy=%d w=%d h=%d key=%s' % (cx, cy, w, h, c["key"]))
+            elif k == "row":                 # one line for the whole list, at its first row
+                stem, i = c["key"].rsplit("_", 1)
+                if i != "1":
+                    continue
+                g = [d for d in controls(t) if d["kind"] == "row" and d["key"].rsplit("_", 1)[0] == stem]
+                xs = sorted({d["x"] for d in g})
+                L.append('list x=%d y=%d w=%d th=%d gap=%d cols=%d rows=%d order=cols key=%s' % (
+                    x, y + Y0, xs[-1] + w - x, h, g[1]["y"] - y - h, len(xs), len(g) // len(xs), stem))
             elif k == "readout":
                 L.append('readout cx=%d cy=%d w=%d h=%d key=%s' % (cx, cy, w, h, c["key"]))
         for name_, keys in zip(qlink_names(t), qlink_pages(t)):

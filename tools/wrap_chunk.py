@@ -157,6 +157,14 @@ def open_lists(text):
 
 # (what is there, what goes in its place)
 REPEATS = [
+    ("static void set_param_now(AEffect *e, int32_t i, float n) {\n",
+     """/* SurgeXXL: a row of the BROWSE page ("br_patch_3"; the page numbers are "br_patch_page") */
+static int row_is(const param_t *p) {
+    return !strncmp(p->key, "br_", 3) && isdigit((unsigned char)p->key[strlen(p->key) - 1]);
+}
+
+static void set_param_now(AEffect *e, int32_t i, float n) {
+"""),
     ("    float last_pos[NPARAMS]; ",
      "    float rep_n[NPARAMS], rep_got[NPARAMS];   /* SurgeXXL: the last position set, and what it gave */\n"
      "    char down[NPARAMS];                       /* SurgeXXL: buttons the host holds down */\n"
@@ -181,6 +189,7 @@ static void setParameter(AEffect *e, int32_t i, float n) {
     ("{ w->last_norm[i] = v; w->master(&w->fx, audioMasterAutomate, i, 0, 0, v); }", "{ w->last_norm[i] = v; tell(w, i, v); }"),
     ("if (w->cc_changed[i]) { w->cc_changed[i] = 0; w->master(&w->fx, audioMasterAutomate, i, 0, 0, get_norm(w, i)); }",
      "if (w->cc_changed[i]) { w->cc_changed[i] = 0; tell(w, i, get_norm(w, i)); }"),
+    ("w->master(&w->fx, audioMasterAutomate, i, 0, 0, (float)on);", "tell(w, i, (float)on);"),
     ("w->last_pos[i] = w->last_norm[i] = -1;", "w->last_pos[i] = w->last_norm[i] = w->rep_n[i] = -1;"),
     ("        if ((p->qlink_ticks > 1 || p->nudge_pct > 0) && (fabsf(pos - roundf(pos)) > 0.001f || edge)",
      """        /* SurgeXXL (tools/wrap_chunk.py): the same position once more, while what it gave is still there, is no
@@ -195,10 +204,10 @@ static void setParameter(AEffect *e, int32_t i, float n) {
     if (PARAMS[i].momentary && n > 0.5f)""",
      """    /* SurgeXXL (tools/wrap_chunk.py): only a value the plugin does not have already; MPC sends each one the plugin reports
      * straight back, and setting it again is not harmless. For a button that is a release without a press; a text has
-     * nothing to set (SurgeXXL has no list tiles) */
+     * nothing to set, unless it is a row of the BROWSE page: a tap turns that on, or off where it was lit */
     const int down = p->momentary && n > 0.5f, was_down = w->down[i];
     w->down[i] = down;
-    if (p->string_display ? 0 : p->momentary ? down || was_down : fabsf(n - get_norm(w, i)) > 1e-6f) {
+    if (p->string_display ? row_is(p) : p->momentary ? down || was_down : fabsf(n - get_norm(w, i)) > 1e-6f) {
         norm_to_str(p, n, buf, sizeof buf);
         eng_set(w, PARAMS[i].key, buf);
         if (p->nudge_pct > 0) {   /* what the engine made of it (MPE Patches Only goes on to the next one); nothing, while it loads */

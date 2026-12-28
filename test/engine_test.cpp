@@ -1158,6 +1158,158 @@ void testHoldAndMpeOnly(void *s) {
          "patches, %d folders\n", held[1], held[0], steps, cats);
 }
 
+// The BROWSE page: every patch is found in its collection and folder and in the kinds of sound over all of them; a tap on a
+// row chooses or loads, the knobs and page buttons move, and the lists follow a patch chosen elsewhere and a project
+struct Browser {
+  void *s;
+  std::string row(const char *list, int r, const char *more = "") { return get(s, (std::string(list) + "_" + std::to_string(r) + more).c_str()); }
+  void tapRow(const char *list, int r) {                      // as the wrapper sends a tap: the row's switch, turned
+    set(s, (std::string(list) + "_" + std::to_string(r)).c_str(), row(list, r, "_on") == "1" ? "0" : "1");
+  }
+  int lit(const char *list, int rows) {
+    int at = 0;
+    for (int r = 1; r <= rows; ++r)
+      if (row(list, r, "_on") == "1") {
+        CHECK(!at, "%s: two rows are lit", list);
+        at = r;
+      }
+    return at;
+  }
+  std::vector<std::string> all(const char *list, int rows) {  // every entry, page by page
+    std::vector<std::string> out;
+    std::string prev = std::string(list) + "_prev", next = std::string(list) + "_next", page = std::string(list) + "_page", was;
+    for (was = ""; get(s, page.c_str()) != was;) was = get(s, page.c_str()), tap(s, prev.c_str());
+    for (was = ""; get(s, page.c_str()) != was;) {
+      was = get(s, page.c_str());
+      for (int r = 1; r <= rows; ++r)
+        if (row(list, r) != " ") out.push_back(row(list, r));
+      tap(s, next.c_str());
+    }
+    return out;
+  }
+  int count() { return atoi(get(s, "br_patch_page").c_str()); }
+};
+void testBrowse(void *s, const char *dataDir) {
+  Browser b{s};
+  seti(s, "autoload", 1);
+  seti(s, "br_coll", 0);
+  const int total = atoi(get(s, "test_num_patches").c_str());
+  CHECK(b.count() == total, "All patches has %d of %d", b.count(), total);
+  auto colls = b.all("br_coll", 8);
+  const std::vector<std::string> first(colls.begin(), colls.begin() + std::min<size_t>(6, colls.size()));
+  CHECK(first == (std::vector<std::string>{"All patches", "MPE patches", "Exquis MPE", "LinnStrument MPE", "My patches", "Factory"}),
+        "the first collections: %s, %s, %s ...", first[0].c_str(), first[1].c_str(), first[2].c_str());
+  CHECK((int)colls.size() == (int)lroundf(kKeys[P_BR_COLL].hi) + 1, "%d collections, the knob has %g", (int)colls.size(), kKeys[P_BR_COLL].hi + 1);
+  int inColls = 0, folders = 0;
+  for (int c = 0; c < (int)colls.size(); ++c) {               // the folders of a collection hold all its patches, once
+    seti(s, "br_coll", c);
+    CHECK(get(s, "br_coll_display") == colls[c], "collection %d is %s: %s", c, colls[c].c_str(), get(s, "br_coll_display").c_str());
+    int want = b.count(), sum = 0;
+    auto cats = b.all("br_cat", 8);
+    CHECK(cats.size() <= 64, "%s has %d folders, more than the knob reaches", colls[c].c_str(), (int)cats.size());
+    for (int f = 1; f < (int)cats.size(); ++f) {
+      seti(s, "br_cat", f);
+      CHECK(get(s, "br_cat_display") == cats[f], "folder %d is %s", f, cats[f].c_str());
+      CHECK(b.count() > 0, "%s / %s is empty", colls[c].c_str(), cats[f].c_str());
+      sum += b.count(), ++folders;
+    }
+    CHECK(sum == want, "%s: %d patches in its folders, %d in all", colls[c].c_str(), sum, want);
+    if (c > 1) inColls += want;
+    if (c == 1) CHECK(want == 217, "MPE patches: %d", want);
+  }
+  CHECK(inColls == total, "%d patches in the collections, %d in the library", inColls, total);
+  // tap: LinnStrument MPE, Strings, a patch
+  seti(s, "br_coll", 0);
+  int linn = (int)(std::find(colls.begin(), colls.end(), "LinnStrument MPE") - colls.begin());
+  b.tapRow("br_coll", linn + 1);
+  CHECK(b.lit("br_coll", 8) == linn + 1 && b.lit("br_cat", 8) == 1, "LinnStrument MPE is lit, and all of its folders");
+  int strings = 0;
+  for (int page = 0; page < 3 && !strings; ++page) {
+    if (page) tap(s, "br_cat_next");
+    for (int r = 1; r <= 8; ++r)
+      if (b.row("br_cat", r) == "Strings") strings = r;
+  }
+  CHECK(strings, "it has Strings");
+  b.tapRow("br_cat", strings);
+  CHECK(b.lit("br_cat", 8) == strings, "Strings is lit");
+  auto list = b.all("br_patch", 16);
+  int bowed = (int)(std::find(list.begin(), list.end(), "Bowed String") - list.begin()) + 1;
+  CHECK(bowed <= (int)list.size() && list.size() == (size_t)b.count(), "%d patches, Bowed String one of them", (int)list.size());
+  std::string was = get(s, "patch_name");
+  b.tapRow("br_patch", bowed);
+  CHECK(b.lit("br_patch", 16) == bowed && get(s, "patch_browse") == "Bowed String", "the row tapped is lit");
+  render(s, 128);
+  CHECK(get(s, "patch_name") == "Loading..." || get(s, "patch_name") == "Bowed String", "a tap loads at once (%s, was %s)",
+        get(s, "patch_name").c_str(), was.c_str());
+  CHECK(b.row("br_patch", bowed) == "Bowed String" && b.lit("br_patch", 16) == bowed, "the lists answer while it loads");
+  int other = bowed == 1 ? 2 : 1;
+  b.tapRow("br_patch", other);                                // another one before the first is there: the last one counts
+  std::string pick = b.row("br_patch", other);
+  for (int k = 0; k < 4; ++k) waitLoaded(s), render(s, 512);
+  CHECK(get(s, "patch_name") == pick, "the last row tapped is loaded: %s, not %s", pick.c_str(), get(s, "patch_name").c_str());
+  // the lit row again: the patch as it was made; the row's own value again: nothing
+  std::string cut = get(s, "f1_cutoff");
+  setf(s, "f1_cutoff", atof(cut.c_str()) > 0.5 ? 0.1 : 0.9);
+  std::string moved = get(s, "f1_cutoff");
+  set(s, ("br_patch_" + std::to_string(other)).c_str(), "1");
+  render(s, 512), waitLoaded(s);
+  CHECK(get(s, "f1_cutoff") == moved, "the row's own value sent again loads nothing");
+  b.tapRow("br_patch", other);
+  render(s, 512), waitLoaded(s);
+  CHECK(get(s, "f1_cutoff") == cut, "the lit row tapped again loads the patch as it was made");
+  // a row with nothing on it
+  seti(s, "br_coll", (int)(std::find(colls.begin(), colls.end(), "My patches") - colls.begin()));
+  bool none = b.count() == 0;
+  if (none) CHECK(b.row("br_patch", 1) == "(no patches yet)", "My patches says it is empty: %s", b.row("br_patch", 1).c_str());
+  b.tapRow("br_patch", none ? 1 : 16);
+  CHECK(!none || get(s, "patch_browse") == pick, "an empty row does nothing");
+  // SAVE: My patches shows it
+  tap(s, "patch_save");
+  std::string saved = get(s, "patch_name");
+  CHECK(get(s, "br_coll_display") == "My patches" && get(s, "br_patch_display") == saved, "a saved patch is in My patches: %s, %s",
+        get(s, "br_coll_display").c_str(), get(s, "br_patch_display").c_str());
+  // the PATCH page steps on: the lists follow
+  int wrong = 0;
+  seti(s, "autoload", 0);
+  for (int k = 0; k < 60; ++k) {
+    seti(s, "patch", (k * 977) % total);
+    int at = b.lit("br_patch", 16);
+    if (!at || b.row("br_patch", at) != get(s, "patch_browse")) ++wrong;
+    std::string coll = get(s, "br_coll_display"), cat = get(s, "patch_cat");
+    if (coll != "My patches" && coll != "Factory" && cat.find(coll) == std::string::npos) ++wrong;
+  }
+  CHECK(!wrong, "the lists follow the PATCH page: wrong %d times of 60", wrong);
+  // Auto Load off: a tap only chooses, LOAD loads
+  seti(s, "br_coll", linn), seti(s, "br_cat", 0);
+  was = get(s, "patch_name");
+  b.tapRow("br_patch", 3);
+  render(s, 44100);
+  CHECK(get(s, "patch_name") == was && get(s, "patch_browse") == b.row("br_patch", 3), "Auto Load off: a tap loads nothing");
+  tap(s, "patch_load");
+  CHECK(waitLoaded(s) && get(s, "patch_name") == b.row("br_patch", 3), "LOAD does");
+  // a project brings the page back as it was
+  seti(s, "br_coll", 0), seti(s, "br_cat", 2);
+  tap(s, "br_patch_next"), tap(s, "br_cat_next"), tap(s, "br_coll_next");
+  static std::vector<char> st(4 << 20);
+  E->get_param(s, "state", st.data(), (int)st.size());
+  void *t = E->create(dataDir);
+  set(t, "state", st.data());
+  Browser bt{t};
+  for (auto &l : std::vector<std::pair<const char *, int>>{{"br_coll", 8}, {"br_cat", 8}, {"br_patch", 16}})
+    for (int r = 1; r <= l.second; ++r)
+      CHECK(b.row(l.first, r) == bt.row(l.first, r) && b.row(l.first, r, "_on") == bt.row(l.first, r, "_on"), "%s_%d: %s, in the project %s",
+            l.first, r, b.row(l.first, r).c_str(), bt.row(l.first, r).c_str());
+  E->destroy(t);
+  double t0 = now(), worst = 0;                               // the longest list, chosen under the audio thread's lock
+  for (int k = 0; k < 20; ++k) seti(s, "br_coll", 1), t0 = now(), seti(s, "br_coll", 0), worst = std::max(worst, now() - t0);
+  t0 = now();
+  for (int k = 0; k < 100; ++k) b.lit("br_coll", 8), b.lit("br_cat", 8), b.lit("br_patch", 16);
+  double poll = (now() - t0) / 100;
+  seti(s, "br_coll", 0);
+  printf("ok   BROWSE: %d patches in %d collections and %d folders; opening the longest list %.2f ms, asking all rows if they are "
+         "lit %.3f ms\n", total, (int)colls.size(), folders, worst * 1000, poll * 1000);
+}
+
 // What the plugin does when the MPC stops and restarts it, and what it remembers about held keys
 void testHostEvents(void *s) {
   seti(s, "autoload", 0);
@@ -1430,6 +1582,7 @@ int main(int argc, char **argv) {
   if (run("surgepresets")) testSurgePresets(s);
   if (run("scripted")) testScripted(s);
   if (run("holdmpe")) testHoldAndMpeOnly(s);
+  if (run("browse")) testBrowse(s, data.c_str());
   if (run("autoload")) testAutoload(s);
   if (run("statekept")) testStateKept(s, data.c_str());
   if (run("references")) testReferenceRate(s);

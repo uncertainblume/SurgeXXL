@@ -55,6 +55,12 @@ def factory_patches():
     return n
 
 
+def collections():
+    """how many collections the BROWSE page has: All, MPE, My patches and Factory, and one per third-party author"""
+    top = os.path.join(ROOT, "third_party", "surge", "resources", "data", "patches_3rdparty")
+    return 4 + sum(1 for d in os.listdir(top) if os.path.isdir(os.path.join(top, d)))
+
+
 # The browse lists' ranges: exactly the shipped patches and wavetables, so every value of the knob is a real entry
 # (mpc-vst-plugins' stepping of a long list assumes that). The user's own come FIRST in the browse order
 # (src/engine.cpp), so the knob always reaches them; with user files added, the last shipped entries are reached with
@@ -347,6 +353,20 @@ P += [
     eng_num("opt_mode", "Option Mode", 1, 16, 1, display="int"),
     readout("opt_mode_name", "Option Mode Name"), readout("opt_mode_title", "Option Mode Label"),
 ]
+
+# ---- 0.5.0: the BROWSE page --------------------------------------------------------------------------------------------
+# Three lists side by side: a collection, a folder in it, the patches in that. A row is a text the MPC shows and a switch
+# (it answers "<key>_on": lit) a tap turns; the knobs choose in the same lists; the buttons turn a list's pages.
+BROWSE_ROWS = {"br_coll": 8, "br_cat": 8, "br_patch": 16}         # src/engine.cpp has the same numbers (kBr)
+P += [
+    eng_num("br_coll", "Browse Collection", 0, collections() - 1, 0, display="int", nudge_pct=10, poll=False),
+    eng_num("br_cat", "Browse Folder", 0, 63, 0, display="int", nudge_pct=10, poll=False),
+    eng_num("br_patch", "Browse Patch", 0, factory_patches() - 1, 0, display="int", nudge_pct=10, poll=False),
+]
+for _k, _name in (("br_coll", "Collection"), ("br_cat", "Folder"), ("br_patch", "Patch")):
+    P += [trigger(_k + "_prev", "%s Page Prev" % _name), trigger(_k + "_next", "%s Page Next" % _name),
+          readout(_k + "_page", "%s Page" % _name)]
+    P += [readout("%s_%d" % (_k, i + 1), "%s Row %d" % (_name, i + 1)) for i in range(BROWSE_ROWS[_k])]
 
 # ---- checks --------------------------------------------------------------------------------------------------------
 keys = [p["key"] for p in P]

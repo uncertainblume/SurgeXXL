@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0
+Built and tested offline; not yet tried on an MPC.
+- **BROWSE page** (from PATCH, on the same function key): three lists of rows to tap, the collections (all, MPE, Exquis, LinnStrument,
+  My patches, Factory, 35 authors), the folders of the chosen one, its patches by name (16 a page, all 3563 reachable). In "All
+  patches" and "MPE patches" the folders are the last part of the folder's name over all authors, with four spellings put
+  together (Bass, Ambiances, Vox, Vocals). A tap on a patch loads it at once (Auto Load off: LOAD does), also while another
+  still loads; the last one counts. A Q-Link for each list. The page follows a patch chosen elsewhere; the state keeps what it
+  shows (` BR `, after the settings).
+- 44 new parameters at the end of the list (`br_coll`, `br_cat`, `br_patch`, their page buttons and rows). A row is
+  mpc-vst-plugins' list row: a text, and a switch it answers as `<key>_on`. The wrapper (`tools/wrap_chunk.py`) lets the taps on
+  these through and drops the MPC's echo of its own reports of them, as for every other control. An invisible button over
+  each row takes the tap (MPC plugin SDK, "Buttons with captions").
+- The lists are sorted once, when the plugin starts and after SAVE; choosing one goes over the patches' numbers only, as it happens
+  under the audio thread's lock.
+- PATCH page: the BROWSE button; the patch's name is a little smaller for it.
+
 ## 0.4.0
 Surge XT 1.4.1 and the MPC plugin SDK 1.2. Built and tested offline; not yet tried on an MPC.
 - **Engine and library: Surge XT 1.3.4 -> 1.4.1** (`third_party/surge`, `src/VENDORED.md`). 3563 patches (641 factory, 2922
