@@ -34,6 +34,15 @@ jobs:
           test -f "$P/plugin.json" && test -f "$P/Content/configuration.xml" && test -d "$P/Plugin Skins"
           file "$P/VST/surgexxl-arm32.so" | grep -q "ELF 32-bit.*ARM"
           file "$P/VST/surgexxl-arm64.so" | grep -q "ELF 64-bit.*aarch64"
+      - name: Check with Akai's SDK
+        # the SDK's own validator, from the version that build.sh names in plugin.json: an error stops the release
+        run: |
+          P="build/sdk/L'Cronx - VST - SurgeXXL"
+          V="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["sdk-version"])' "$P/plugin.json")"
+          SDK="$(mktemp -d)/sdk"
+          git clone -q --depth 1 --branch "v$V" https://github.com/inmusic-software/mpc-plugin-builder-sdk "$SDK"
+          echo "MPC plugin SDK $(cat "$SDK/VERSION")"
+          python3 "$SDK/tools/validate.py" "$P"
       - name: Package
         run: |
           VERSION="$(sed -n 's/^project(SurgeXXL VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
