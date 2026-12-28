@@ -103,7 +103,7 @@ const char *const kPatchRenames[][2] = {
 };
 
 const float kSampleRate = 44100.0f;
-const char *const kVersion = "0.5.0";
+const char *const kVersion = "0.5.1";
 const uint64_t kGestureFrames = 15435;   // 0.35 s: trigger sets closer than this are one Q-Link turn
 const int kRemovedFx[] = {27, 31};       // Spring Reverb, Convolution (Surge's fx type numbers)
 const char *kSlotNames[n_fx_slots] = {"A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4",
@@ -682,6 +682,15 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
     }
     return -1;
   }
+  // One click of the MPC's wheel, or of a Q-Link: the next entry, or the one before. When the list has been turned to
+  // another page than the chosen entry's (or has none chosen), it goes on from the page in view.
+  void brStep(int list, int dir) {
+    brFollow();
+    const int n = brCount(list), top = brTop[list], end = std::min(top + kBr[list], n) - 1, was = brChosen(list);
+    if (end < top) return;                    // an empty list
+    int at = was >= top && was <= end ? clampi(was + dir, 0, n - 1) : dir > 0 ? top : end;
+    if (at != was) brChoose(list, at, false);
+  }
   void brSet(int list, int row, float v) {
     brFollow();
     if (row == BR_KNOB) {
@@ -712,7 +721,10 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       return snprintf(buf, len, "%d patch%s    page %d / %d", n, n == 1 ? "" : "es", page, pages);
     }
     if (row == BR_PREV || row == BR_NEXT) return snprintf(buf, len, "0");
-    if (row == BR_KNOB && !disp) return snprintf(buf, len, "%d", std::max(0, at));
+    if (row == BR_KNOB && !disp) {              // the chosen entry, or where a step goes on from (brStep)
+      int top = brTop[list];
+      return snprintf(buf, len, "%d", at >= top && at < top + kBr[list] ? at : top);
+    }
     if (at < 0 || at >= n) return put(buf, len, row == BR_KNOB ? "-" : row == 0 ? "(no patches yet)" : " ");
     return put(buf, len, list == BR_COLL ? colls[at].name : list == BR_CAT ? colls[brColl].cats[at]
                                                                           : synth->storage.patch_list[shown[at]].name);
@@ -1516,6 +1528,7 @@ struct Inst : public SurgeSynthesizer::PluginLayer {
       return;
     }
     int row, list = brKey(i, row);
+    if (list >= 0 && row == BR_KNOB && (!strcmp(val, "+") || !strcmp(val, "-"))) return brStep(list, *val == '+' ? 1 : -1);
     if (list >= 0 && row != BR_PREV && row != BR_NEXT) return brSet(list, row, v);
     switch (i) {
       case P_OSC_SEL: osc = clampi((int)lroundf(v), 0, n_oscs - 1); bump(); break;

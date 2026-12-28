@@ -163,7 +163,22 @@ static int row_is(const param_t *p) {
     return !strncmp(p->key, "br_", 3) && isdigit((unsigned char)p->key[strlen(p->key) - 1]);
 }
 
+/* SurgeXXL: a list of the BROWSE page, turned by the wheel or a Q-Link: one click is one step, which the engine takes */
+static int list_is(const param_t *p) {
+    return !strcmp(p->key, "br_coll") || !strcmp(p->key, "br_cat") || !strcmp(p->key, "br_patch");
+}
+
 static void set_param_now(AEffect *e, int32_t i, float n) {
+"""),
+    ("            steps = roundf(cur) + (d > 0 ? 1 : -1);\n",
+     """            if (list_is(p)) {   /* SurgeXXL (tools/wrap_chunk.py): the next entry on the page in view, not of the chosen one */
+                eng_set(w, p->key, d > 0 ? "+" : "-");
+                float got = get_norm(w, i) * span;
+                if (fabsf(got - cur) < 0.25f) w->rep_n[i] = -1;
+                w->rep_got[i] = got;
+                return;
+            }
+            steps = roundf(cur) + (d > 0 ? 1 : -1);
 """),
     ("    float last_pos[NPARAMS]; ",
      "    float rep_n[NPARAMS], rep_got[NPARAMS];   /* SurgeXXL: the last position set, and what it gave */\n"

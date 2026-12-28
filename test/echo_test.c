@@ -100,8 +100,9 @@ int main(int argc, char **argv) {
     CHECK(files > loads / 2, "%d of %d are saved as a file name", files, loads);
 
     /* a position between two entries of a long list, sent again and again, is one move, not one each time */
-    static const char *const kLong[] = {"wt", "patch", "patch"};
-    for (int k = 0; k < 3; k++) {
+    static const char *const kLong[] = {"wt", "patch", "patch", "br_patch"};   /* br_patch: all patches are in the list, as the page starts */
+    for (int k = 0; k < 4; k++) {
+        if (k == 3) fx[SILENT]->setP(fx[SILENT], find("br_coll"), 0);
         AEffect *e = fx[SILENT];
         int i = find(kLong[k]), moved = 0;
         if (k == 2) e->setP(e, find("mpe_only"), 1);   /* the patches between two MPE ones are passed over */
@@ -142,6 +143,25 @@ int main(int argc, char **argv) {
             if (strstr(tapped[k], "patch")) {
                 e->d(e, 7, find("patch_name"), 0, got, 0);
                 CHECK(!strcmp(want, got), "a tap on %s loads it (%s)", want, got);
+            }
+        }
+        /* the MPC's wheel on the focused list: the value it reads back, and 0.01 of the range more or less a click */
+        for (int l = 0; l < 3; l++) {
+            char key[32], b[64];
+            int i = find(kList[l].stem), at = 0;
+            if (l < 2) e->setP(e, find("br_coll"), 0), e->setP(e, i, 0);
+            else if (e->getP(e, find("br_patch_1")) < 0.5f) e->setP(e, find("br_patch_1"), 1);
+            settled();
+            for (int k = 0; k < 14; k++) {
+                float to = e->getP(e, i) + (k < 10 ? 0.01f : -0.01f);
+                e->setP(e, i, to < 0 ? 0 : to);
+                run(80);
+                at += k < 10 ? 1 : -1;
+                snprintf(key, sizeof key, "%s_%d", kList[l].stem, at % kList[l].rows + 1);
+                e->d(e, 7, i, 0, b, 0);
+                CHECK(fabsf(e->getP(e, i) * (PARAMS[i].max - PARAMS[i].min) - at) < 0.01f && e->getP(e, find(key)) > 0.5f,
+                      "wheel click %d on %s: entry %d is lit (it has %g, %s)", k + 1, kList[l].stem, at,
+                      e->getP(e, i) * (PARAMS[i].max - PARAMS[i].min), b);
             }
         }
         if (!fails) printf("ok   BROWSE rows: %d taps, each lights its row and no other, a patch loads\n", (int)(sizeof tapped / sizeof *tapped));

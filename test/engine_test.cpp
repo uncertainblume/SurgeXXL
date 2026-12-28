@@ -1279,6 +1279,31 @@ void testBrowse(void *s, const char *dataDir) {
     if (coll != "My patches" && coll != "Factory" && cat.find(coll) == std::string::npos) ++wrong;
   }
   CHECK(!wrong, "the lists follow the PATCH page: wrong %d times of 60", wrong);
+  // the wheel (the wrapper sends "+" and "-"): one entry a click, over the pages, and no further than the ends
+  for (auto &l : std::vector<std::pair<const char *, int>>{{"br_coll", 8}, {"br_cat", 8}, {"br_patch", 16}}) {
+    if (!strcmp(l.first, "br_cat")) seti(s, "br_coll", 0);
+    if (!strcmp(l.first, "br_patch")) seti(s, "br_coll", linn), seti(s, "br_cat", 0);
+    std::string show = std::string(l.first) + "_display";
+    auto entries = b.all(l.first, l.second);
+    seti(s, l.first, 1), seti(s, l.first, 0);                 // (choosing another one shows its page again)
+    int bad = 0, n = (int)entries.size();
+    for (int k = 1; k < n + 3; ++k) {
+      set(s, l.first, "+");
+      int at = b.lit(l.first, l.second);
+      if (get(s, show.c_str()) != entries[std::min(k, n - 1)] || !at || b.row(l.first, at) != entries[std::min(k, n - 1)])
+        if (++bad < 4) printf("     %d: %s (row %d), not %s\n", k, get(s, show.c_str()).c_str(), at, entries[std::min(k, n - 1)].c_str());
+    }
+    for (int k = n - 2; k > -3; --k) {
+      set(s, l.first, "-");
+      if (get(s, show.c_str()) != entries[std::max(k, 0)] && ++bad < 4)
+        printf("     %d: %s, not %s\n", k, get(s, show.c_str()).c_str(), entries[std::max(k, 0)].c_str());
+    }
+    CHECK(!bad, "the wheel through %s: %d of %d clicks land elsewhere", l.first, bad, 2 * n + 4);
+    tap(s, (std::string(l.first) + "_next").c_str());         // turned to page 2: the wheel goes on from there
+    CHECK(atoi(get(s, l.first).c_str()) == l.second, "%s says where it goes on from: %s", l.first, get(s, l.first).c_str());
+    set(s, l.first, "+");
+    CHECK(get(s, show.c_str()) == entries[l.second], "after a page turn the wheel takes the page's first row: %s", get(s, show.c_str()).c_str());
+  }
   // Auto Load off: a tap only chooses, LOAD loads
   seti(s, "br_coll", linn), seti(s, "br_cat", 0);
   was = get(s, "patch_name");

@@ -58,7 +58,7 @@ Both libraries pass the project's own tests under an emulator, and the package p
 | Runs on | MPC OS **3.10.1 or later**. 64-bit: MPC Live III, MPC XL. 32-bit: MPC X, X SE, Live, Live II, One, One+, Key 61, Key 37, Force |
 | Package | `L'Cronx - VST - SurgeXXL/`, about 525 MB unpacked (Surge's whole patch and wavetable library is inside) |
 | Engine | Surge XT 1.4.1 with 3563 patches and 931 wavetables (up to 0.3.6: Surge XT 1.3.4) |
-| Tested on a device | **0.5.0 and 0.4.0: not yet, on any.** Before them: 0.3.0 loaded and played with MPE on one MPC Live III; the original 0.2.0 on an Akai Force (firmware 3.9.1, community loader) |
+| Tested on a device | **0.5.0 and its BROWSE page: reported to work on an MPC. 0.5.1: not yet.** Before them: 0.3.0 loaded and played with MPE on one MPC Live III; the original 0.2.0 on an Akai Force (firmware 3.9.1, community loader) |
 
 ## Known problems
 
@@ -107,17 +107,25 @@ Updating or removing the plugin never touches it.
 
 ## What this fork changed
 
-Ten versions so far. **0.2.0** (`sdk-v0.2.0`) is the original instrument, repackaged for the SDK with a 64-bit
+Eleven versions so far. **0.2.0** (`sdk-v0.2.0`) is the original instrument, repackaged for the SDK with a 64-bit
 build and two crash fixes, and nothing else. **0.3.0** adds MPE. **0.3.1** puts the LinnStrument MPE patches in the
 MPC's preset list. **0.3.2** puts Surge's factory patches there too and adds Auto Load. **0.3.3** makes the project save much lighter
 (the MPC's autosave) and adds a benchmark to run on the MPC. **0.3.4** tries to recover from hanging notes and logs
 what the MPC does to the plugin, so that the cause can be found. **0.3.5** fixes the first save after a project loads
 (measured on a Live III) and improves the benchmark. **0.3.6** makes notes that come without pressure (the MPC's pads) audible on the MPE patches. **0.4.0** moves
-to Surge XT 1.4.1 and to version 1.2 of Akai's SDK. **0.5.0** adds a page to browse the patches by folder.
+to Surge XT 1.4.1 and to version 1.2 of Akai's SDK. **0.5.0** adds a page to browse the patches by folder,
+and **0.5.1** lets the MPC's wheel scroll its lists.
+
+### 0.5.1: the wheel on the BROWSE page
+
+Built and tested offline; the wheel itself is not yet tried on an MPC.
+
+**Touch a list and the MPC's big wheel scrolls it**: collections, folders or patches, one entry a click. An orange outline shows
+which list has the wheel. Anywhere in the list counts as a touch, its `<` `>` and its knob too. In PATCHES the patch loads as soon as
+you stop turning for about a third of a second (with Auto Load on); with it off, push the wheel in, or press LOAD. After you turn a page with `<` or `>`,
+the wheel goes on from the page you see. LOAD and AUTO LOAD leave the wheel with the list it was on.
 
 ### 0.5.0: BROWSE, the patches by folder
-
-Built and tested offline; not yet tried on an MPC.
 
 ![The BROWSE page](docs/img/browse.png)
 
@@ -627,7 +635,7 @@ shows that one.
 | OPTIONS | Surge's right-click menus, for the control you moved last on any page (`<` `>` step through all that have options): four switches (tempo sync, extended range, absolute, on / off, named as Surge names them for that control) and its MODE (deform type, filter feedback type and so on) |
 | FX | The 16 slots (A and B inserts, sends, globals 1-4); the selected slot's type, its twelve parameters (named for the type), On; Surge's presets for that type (`<` `>`); the scene's four send levels and the four returns; FX Chain bypass |
 | PATCH | BROWSE; stepping (`<` `>`, `CAT` for the folder before / after, PATCH on a Q-Link), LOAD, SAVE, Auto Load, the loaded patch's name; the 8 macros with the patch's own names; MPE (Off / On), its Bend Range, MPE SETUP, MPE PATCHES ONLY, HELD NOTES STAY ON LOAD and the MPE status line; Scene A/B, Scene Mode, Play Mode, Poly Limit, Portamento, Bend Up / Down, Split Point, Volume, PANIC. The MPC's own preset selector lists the MPE and factory patches |
-| BROWSE | Opened by BROWSE on PATCH: collections, folders and patches as three lists to tap; LOAD, Auto Load |
+| BROWSE | Opened by BROWSE on PATCH: collections, folders and patches as three lists to tap, or to scroll with the wheel; LOAD, Auto Load |
 | MPE | Opened by MPE SETUP: MPE On, Zone, Channels, Bend Range, Press, Slide, how Slide moves, and the two Param Locks; see [MPE](#mpe) |
 
 The other six voice LFOs and scene LFOs (Surge's 4-6) still run as the patches use them; the pages show 1-3 of each

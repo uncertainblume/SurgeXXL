@@ -749,6 +749,7 @@ def build_page(sk, t):
                 child["componentData"]["type"] = dk
                 child["bounds"]["bounds"] = bstr(*rect)
                 out.append(child)
+        out = panes(sk, t, out)
         # the per-option pictures and the page buttons go right after the background, under the controls and the popups
         under = [image_comp(*p) for p in pics] + copy.deepcopy(gotos)
         over = []
@@ -758,6 +759,67 @@ def build_page(sk, t):
                 over.append(cover(name, sk.index[key], x, y, w, h))
         tab_def["value"]["componentsData"] = out[:1] + under + out[1:] + over
     return len(cs)
+
+
+def panes(sk, t, children):
+    """panel.PANES: the controls of a list become the parts of one component. The MPC's wheel turns the "Data" handle of the
+    component that has the hardware focus, and a touch gives a component the focus (MPC plugin SDK, docs/ui-reference.md 5.2):
+    so Data is the list, the parts have handles of their own, and an outline shows which list the wheel turns. Nothing else on
+    such a page takes the focus away."""
+    mine = [p for p in panel.PANES if p[0] == t]
+    if not mine:
+        return children
+    key_of = lambda child: sk.order[child_param(child)] if (child_param(child) or 0) in range(1, len(sk.order)) else ""
+    rest, groups = [], {p[1]: [] for p in mine}
+    for child in children:
+        key = key_of(child)
+        pane = next((p[1] for p in mine if key == p[1] or key.startswith(p[1] + "_")), None)
+        if pane:
+            groups[pane].append((key, child))
+        else:
+            if child["bounds"]["acceptsHWFocus"] == "Yes":
+                child["bounds"]["acceptsHWFocus"] = "No"
+            rest.append(child)
+    made = []
+    for _, key, x, y, w, h, enter in mine:
+        action = lambda on, handler, handle: {"version": 1, "onAction": on, "handler": handler, "handleName": handle,
+                                              "additionalData": ""}
+        remap = [{"key": "Data", "value": "Parameter %d" % sk.index[key]}]
+        ring = None
+        parts = []
+        for k, child in groups[key]:
+            d = sk.defs[child["componentData"]["type"]]
+            handle = "Data" if k == key else k
+            if k != key:
+                remap.append({"key": handle, "value": "Parameter %d" % sk.index[k]})
+            ox, oy = [int(v) for v in child["bounds"]["bounds"].split()[:2]]
+            for comp in d["value"]["componentsData"]:
+                comp = copy.deepcopy(comp)
+                assert not comp["handle remapping"]["map"], k
+                if comp["componentData"]["type"] == "Focus":
+                    ring = comp
+                    continue
+                bx, by, bw, bh = [int(v) for v in comp["bounds"]["bounds"].split()]
+                sub_bounds(comp, ox - x + bx, oy - y + by, bw, bh)
+                if "handleName" in comp["componentData"]["data"]:
+                    comp["componentData"]["data"]["handleName"] = handle
+                parts.append(comp)
+        ring["componentData"]["data"].update({"outlineColour": "fff29a2e", "outlineThickness": 3.0, "backgroundInset": 0.0})
+        sub_bounds(ring, 3, 0, w - 6, h)
+        actions = [action("Mouse Down", "Q-Link", "Data")]
+        if enter:
+            remap.append({"key": enter, "value": "Parameter %d" % sk.index[enter]})
+            actions.append(action("Enter Pressed", "Toggle Switch", enter))
+        first = groups[key][0][1]
+        d = sk.add_def("sx_%d_pane_%s" % (t, key), [ring] + parts, sk.defs[first["componentData"]["type"]])
+        d["value"]["actions"] = actions
+        made.append({"version": 2, "componentData": {"version": 1, "name": key, "type": d["key"],
+                                                     "data": {"version": 1, "handleName": "Data"}},
+                     "handle remapping": {"version": 1, "map": remap},
+                     "bounds": {"version": 2, "acceptsHWFocus": "Yes", "showWhenDataModelInvalid": "Hide",
+                                "whenVisible": "Always", "boundsType": "Absolute", "bounds": bstr(x, y, w, h),
+                                "additionalInvalidatingHandles": []}})
+    return rest[:1] + made + rest[1:]
 
 
 def restyle_popups(sk):

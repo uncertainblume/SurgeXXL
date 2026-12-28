@@ -104,6 +104,8 @@ def popup(tab, key, x, y, w, h):
 
 
 GOTO = []
+PANES = []       # (page, key, x, y, w, h, enter): the list `key` with its rows, buttons and knob as one control, which takes the
+                 # MPC's wheel once it is touched anywhere; pushing the wheel then presses the button `enter` (or None)
 COVERS = []      # (page, switch parameter, x, y, w, h): dimmed while the switch is off; a tap there turns it on
 
 
@@ -444,6 +446,7 @@ text(T, 1190, 38, 80, "LOAD", 18, align="left")
 for key, title, x, w, cols, rw in (("br_coll", "COLLECTION", 12, 290, 1, 270), ("br_cat", "FOLDER", 314, 250, 1, 230),
                                    ("br_patch", "PATCHES", 576, 692, 2, 334)):
     frame(T, x, 96, w, 524, title)
+    PANES.append((T, key, x, 115, w, 502, "patch_load" if key == "br_patch" else None))
     rows(T, key, x + 10, 120, rw, 48, cols, 8)
     bw = 140 if cols > 1 else 70 if w > 270 else 58
     button(T, key + "_prev", x + 10, 552, bw, 56, "<", fs=28)

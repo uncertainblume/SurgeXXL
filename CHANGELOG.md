@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1
+Built and tested offline; the wheel is not yet tried on an MPC.
+- **The MPC's wheel scrolls the BROWSE list touched last.** The wheel turns the `Data` handle of the component with the hardware focus,
+  and a touch gives focus to a component that accepts it (MPC plugin SDK, docs/ui-reference.md 5.2). The rows were components of
+  their own, most without focus and bound to their own switch. Now each list is one component bound to the list's knob
+  (`panel.PANES`, `panel_art.panes`), its rows, page buttons and knob being parts of it with handles of their own; its Focus outline
+  shows which one the wheel turns. Nothing else on the page accepts the focus. A push of the wheel in PATCHES presses LOAD.
+- A wheel or Q-Link click on such a list reaches the engine as a step (`+`, `-`; `tools/wrap_chunk.py`), so that after a page
+  turn, or with nothing chosen, it goes on from the page in view.
+- No new parameters.
+
 ## 0.5.0
 Built and tested offline; not yet tried on an MPC.
 - **BROWSE page** (from PATCH, on the same function key): three lists of rows to tap, the collections (all, MPE, Exquis, LinnStrument,
