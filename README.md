@@ -723,9 +723,13 @@ Releases: mpc-vst-plugins' `tools/release.py` (docs/RELEASING.md there), license
 - The SDK package: the SDK's `tools/validate.py` on the folder (0 errors, 2 warnings: the smaller buttons and the
   rows of the option lists are under the 48 pixels it recommends for a finger, and the library is over 256 MB), and its
   `tools/host-sim` on the plugin, which plays the MPC's part: loading, playing, presets, state, a random sweep of every
-  parameter, and the MPC's MPE messages. It passes. With some random seeds (2 of the 10 tried) it flags the Wavetable
-  Folder and Picture of an oscillator that uses no wavetable: Surge leaves the number of the last one there and does not
-  save it. Nothing you hear depends on it.
+  parameter, and the MPC's MPE messages. With 30 of 60 random seeds it passes outright (0.5.0: 31 of 60). What it flags in
+  the others, none of it heard:
+  - The Wavetable Folder and Picture of an oscillator that uses no wavetable: Surge leaves the number of the last one there
+    and does not save it.
+  - The place in the patch lists after a reload, only where the test pressed SAVE in between: the list is another one then,
+    and the plugin shows the loaded patch instead (15 of the 18 runs with a SAVE, none of the 42 without).
+  - A random value that happens to land next to the current one of a list: it counts as one click of the wheel.
 - The skin: `./build.sh --skin-only`, then the SDK's `tools/preview_ui.py`, which also reports text that is too small or too
   long, controls that are too small to touch, and controls that cover each other (no warnings; the pages above are its
   output).
