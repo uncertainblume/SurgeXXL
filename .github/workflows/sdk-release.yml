@@ -54,6 +54,10 @@ jobs:
           # garble the patches with a special character in their name (the preset "µcomputer")
           python3 -c "import shutil, sys; shutil.make_archive(*sys.argv[1:])" "${ZIP_NAME%.zip}" zip build/sdk "L'Cronx - VST - SurgeXXL"
           ls -la dist
+      - name: Keep the zip on the run's page
+        # so that it is not lost if publishing fails
+        uses: actions/upload-artifact@v4
+        with: { name: surgexxl-mpc-sdk, path: 'dist/*.zip', compression-level: 0, if-no-files-found: error }
       - name: Publish
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
