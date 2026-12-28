@@ -22,6 +22,12 @@ jobs:
           echo "TAG=$t" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with: { submodules: recursive }
+      - name: The tag matches the version
+        # a run from the wrong branch would publish an old version under a new name
+        run: |
+          VERSION="$(sed -n 's/^project(SurgeXXL VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
+          case "$TAG" in "sdk-v$VERSION"|"sdk-v$VERSION"-*) echo "building $VERSION" ;;
+            *) echo "::error::This branch is version $VERSION, but the tag is $TAG. Pick the branch with that version under 'Use workflow from'."; exit 1 ;; esac
       - name: Tools
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build libcairo2 zip llvm
@@ -64,6 +70,7 @@ jobs:
           notes=".github/release-notes/$TAG.md"; [ -f "$notes" ] || { echo "SurgeXXL, MPC plugin SDK package ($TAG)" > /tmp/notes.md; notes=/tmp/notes.md; }
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ZIP" --clobber
+            gh release edit "$TAG" --notes-file "$notes"
           else
             gh release create "$TAG" "$ZIP" --target "$GITHUB_SHA" --title "SurgeXXL $TAG (MPC plugin SDK)" --notes-file "$notes"
           fi
