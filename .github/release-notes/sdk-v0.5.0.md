@@ -11,9 +11,9 @@ Exquis, LinnStrument, My patches, Factory, or one of 35 authors), then a **folde
 **patch**, and it loads. All 3563 patches are there. The knob under each list is on Q-Links 1 to 3, so you can stay in a folder and
 turn through its patches while you play.
 
-## And everything from 0.4.0
+## From 0.4.0
 
-There was no working download of 0.4.0, so this is new for you too.
+If you come from 0.3.6 or older, this is new too:
 
 1. **Surge XT 1.4.1** instead of 1.3.4: 3563 patches (3008 before), 931 wavetables (761 before), two new filters and the
    Floaty Delay effect.
