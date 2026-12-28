@@ -37,10 +37,13 @@ jobs:
       - name: Package
         run: |
           VERSION="$(sed -n 's/^project(SurgeXXL VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
-          echo "ZIP=dist/surgexxl-$VERSION-mpc-sdk.zip" >> "$GITHUB_ENV"
+          ZIP_NAME="dist/surgexxl-$VERSION-mpc-sdk.zip"
+          echo "ZIP=$ZIP_NAME" >> "$GITHUB_ENV"
           mkdir -p dist
           cp LICENSE "build/sdk/L'Cronx - VST - SurgeXXL/LICENSE"
-          (cd build/sdk && zip -q -r -9 "../../dist/surgexxl-$VERSION-mpc-sdk.zip" "L'Cronx - VST - SurgeXXL")
+          # Python's zip and not Info-ZIP's: it marks the names as UTF-8. Without the mark Akai's mpc_remote.py and Windows
+          # garble the patches with a special character in their name (the preset "µcomputer")
+          python3 -c "import shutil, sys; shutil.make_archive(*sys.argv[1:])" "${ZIP_NAME%.zip}" zip build/sdk "L'Cronx - VST - SurgeXXL"
           ls -la dist
       - name: Publish
         env: { GH_TOKEN: '${{ github.token }}' }
